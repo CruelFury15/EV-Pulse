@@ -1,0 +1,43 @@
+# ── Secrets ───────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+
+# ── Python ────────────────────────────────────────────────────
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.egg
+
+# ── Jupyter ───────────────────────────────────────────────────
+.ipynb_checkpoints/
+
+# ── ML artefacts (large binary files) ────────────────────────
+*.pkl
+*.pth
+*.joblib
+Week-1/models/
+XModel/production/
+
+# ── Datasets (large CSVs — store in cloud/DVC instead) ────────
+*.csv
+data/
+
+# ── Node / Dashboard ──────────────────────────────────────────
+node_modules/
+dist/
+
+# ── OS ────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ── Logs ─────────────────────────────────────────────────────
+*.log
+
+# ── Misc ─────────────────────────────────────────────────────
+*.exe
