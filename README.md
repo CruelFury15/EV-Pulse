@@ -1,8 +1,8 @@
-# EV Internship — Predictive Maintenance & Charging Analytics
+# EV Predictive Maintenance & Telemetry Analytics
 
-A multi-component internship project covering real-time EV telemetry ingestion,
-charging load prediction, and battery Remaining Useful Life (RUL) estimation.
-The repository is organised into three independent workstreams, each with its own
+A multi-component project covering real-time EV telemetry ingestion
+and battery Remaining Useful Life (RUL) estimation.
+The repository is organised into two primary workstreams, each with its own
 service, model, and API.
 
 ---
@@ -12,7 +12,6 @@ service, model, and API.
 1. [Architecture & Tech Stack](#architecture--tech-stack)
 2. [Project Structure](#project-structure)
 3. [Workstreams](#workstreams)
-   - [Week-1 — Charging Load Prediction](#week-1--charging-load-prediction)
    - [EV-Pulse — Real-Time Telemetry Platform](#ev-pulse--real-time-telemetry-platform)
    - [XModel — RUL Prediction Pipeline](#xmodel--rul-prediction-pipeline)
 4. [Key Engineering Decisions](#key-engineering-decisions)
@@ -33,14 +32,14 @@ service, model, and API.
 │                               │                    │            │
 │                         [Dashboard / React] ◄───────┘           │
 │                               │                                 │
-│                         [AI Service / FastAPI] ◄── heuristic    │
+│                         [AI Service / Flask] ◄── XModel         │
 └─────────────────────────────────────────────────────────────────┘
 
-┌──────────────────────────┐    ┌───────────────────────────────┐
-│  Week-1 Charging API     │    │  XModel RUL API               │
-│  Flask · scikit-learn    │    │  Flask · XGBoost · 87 features │
-│  Linear Reg + PyTorch NN │    │  Hybrid classifier + regressor │
-└──────────────────────────┘    └───────────────────────────────┘
+┌───────────────────────────────┐
+│       XModel RUL API          │
+│   Flask · XGBoost · 87 features │
+│  Hybrid classifier + regressor │
+└───────────────────────────────┘
 ```
 
 | Layer | Technology | Version |
@@ -49,87 +48,65 @@ service, model, and API.
 | Ingestion service | Go | 1.22 |
 | Time-series store | InfluxDB 3 | — |
 | Real-time transport | WebSocket (gorilla) | 1.5.3 |
-| Dashboard | React 19 + Vite 6 | — |
-| AI service (EV-Pulse) | FastAPI + Uvicorn | 0.115.6 / 0.34.0 |
-| Charging API (Week-1) | Flask + scikit-learn + PyTorch | 1.9.0 / 2.13.0 |
-| RUL API (XModel) | Flask + XGBoost | 2.x |
-| ML pipeline | scikit-learn, pandas, numpy | 1.9.0 / 2.3.3 |
-| Secret management | python-dotenv / godotenv | — |
+| Dashboard | React + Vite | 19.0.0 / 6.0.7 |
+| Dashboard icons | Lucide React | 0.468.0 |
+| AI service (EV-Pulse) | Flask + XGBoost | 3.1.0 / 2.1.3 |
+| RUL API (XModel) | Flask + XGBoost | — |
+| ML pipeline (AI service) | scikit-learn, pandas, numpy | 1.9.0 / 2.2.3 / 2.2.0 |
+| ML pipeline (XModel) | scikit-learn, pandas, numpy | 1.9.0 / 2.3.3 |
+| Simulator MQTT client | Paho MQTT | 2.1.0 |
+| Secret management | python-dotenv / godotenv | 1.0.1 / 1.5.1 |
 
 ---
 
 ## Project Structure
 
 ```
-EV-Internship/
+EV-Pulse/
 ├── .env                          # secrets — gitignored
 ├── .env.example                  # template — safe to commit
 ├── .gitignore
 │
-├── Week-1/                       # Charging load prediction
-│   ├── notebook.ipynb            # EDA, model training, evaluation
-│   ├── app.py                    # Flask API (LR + PyTorch endpoints)
-│   ├── models/                   # saved artefacts — gitignored
-│   │   ├── lr_model.pkl
-│   │   ├── scaler.pkl
-│   │   ├── imputer.pkl
-│   │   ├── model.pth
-│   │   └── feature_columns.json
-│   └── postman_test_data.json
-│
 ├── EV-Pulse/                     # Real-time telemetry platform
 │   ├── ingestion/                # Go service: MQTT → InfluxDB + WebSocket
-│   │   └── main.go
-│   ├── ai-service/               # FastAPI: heuristic / ML RUL scoring
+│   │   ├── main.go
+│   │   ├── go.mod
+│   │   └── go.sum
+│   ├── ai-service/               # Flask: XModel RUL scoring
 │   │   ├── main.py
-│   │   ├── schemas.py
 │   │   └── requirements.txt
 │   ├── dashboard/                # React + Vite live dashboard
-│   │   └── src/
+│   │   ├── src/
+│   │   │   ├── App.jsx
+│   │   │   ├── main.jsx
+│   │   │   ├── styles.css
+│   │   │   └── components/
+│   │   │       └── Sparkline.jsx
+│   │   ├── package.json
+│   │   └── vite.config.js
 │   ├── simulator/                # Telemetry data generator
-│   └── mosquitto/                # MQTT broker config
+│   │   ├── main.py
+│   │   └── requirements.txt
+│   ├── mosquitto/                # MQTT broker config
+│   │   └── config/
+│   └── data/                     # Data storage directory
 │
 └── XModel/                       # Production RUL ML pipeline
     ├── ev_rul_pipeline.py        # Full training pipeline (run once)
     ├── app.py                    # Flask inference API
     ├── model.ipynb               # Exploratory analysis notebook
     ├── postman_test_data.json    # 100-reading test payload
+    ├── EV_Predictive_Maintenance_Dataset.csv
     └── production/               # saved artefacts — gitignored
-        ├── reg_model.pkl
-        ├── cls_model.pkl
-        ├── scaler.pkl
-        └── metadata.json
+       ├── reg_model.pkl
+       ├── cls_model.pkl
+       ├── scaler.pkl
+       └── metadata.json
 ```
 
 ---
 
 ## Workstreams
-
-### Week-1 — Charging Load Prediction
-
-Predicts the energy consumed (kWh) for an EV charging session using two models
-trained on apartment building charging records merged with local traffic data.
-
-**Models**
-
-| Model | Architecture | R² |
-|---|---|---|
-| Linear Regression | scikit-learn baseline | — |
-| Neural Network | PyTorch: 42→56→26→1, ReLU | — |
-
-**Input features (42):** plug-in hour, plug-out hour, duration, traffic density
-(2 sensors), one-hot encoded user type, month, weekday, time-of-day category,
-duration category.
-
-**Data preprocessing decisions:**
-- European decimal comma (`,`) replaced before numeric casting — the dataset
-  uses `,` as decimal separator which `pd.to_numeric` does not handle natively.
-- Categorical encoding via `pd.get_dummies` rather than `OrdinalEncoder` because
-  there is no ordinal relationship between weekday/month values.
-- `SimpleImputer(strategy='mean')` applied after encoding to handle the 34 rows
-  where `End_plugout` is missing.
-
----
 
 ### EV-Pulse — Real-Time Telemetry Platform
 
@@ -146,12 +123,12 @@ Simulator ──► MQTT broker ──► Go ingestion service
                                              │
                                         React Dashboard
                                              │
-                                      FastAPI AI service
-                                      (RUL % + status)
+                                      Flask AI service
+                                      (XModel RUL + alert)
 ```
 
-**AI service:** Falls back to a physics-informed heuristic when no trained model
-file is present, so the service remains functional without a training run.
+**AI service:** Loads the XModel production XGBoost regressor, classifier, scaler,
+and metadata from `XModel/production` for RUL and maintenance-alert scoring.
 
 ---
 
@@ -251,7 +228,7 @@ selected threshold (`0.5994`) achieves 99.08% recall.
 
 ### Prerequisites
 
-- Python 3.12 (for Week-1 and XModel — PyTorch does not support 3.14 yet)
+- Python 3.12 (for XModel)
 - Go 1.22+
 - Node.js 18+
 - Mosquitto MQTT broker
@@ -272,19 +249,8 @@ Key variables:
 | `INFLUXDB3_TOKEN` | InfluxDB authentication token |
 | `INFLUXDB3_URL` | InfluxDB base URL |
 | `MQTT_BROKER` | MQTT broker address |
-| `WEEK1_API_PORT` | Port for Week-1 Flask API (default: 5000) |
 | `XMODEL_API_PORT` | Port for XModel Flask API (default: 5001) |
 | `XMODEL_DEBUG` | Enable Flask debug mode (default: false) |
-
-### Week-1 API
-
-```bash
-cd Week-1
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install flask torch==2.13.0 scikit-learn==1.9.0 pandas==2.3.3 joblib python-dotenv
-python app.py
-```
 
 ### XModel RUL Pipeline & API
 
@@ -314,7 +280,15 @@ go run main.go
 ```bash
 cd EV-Pulse/ai-service
 pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
+python main.py
+```
+
+### EV-Pulse Simulator
+
+```bash
+cd EV-Pulse/simulator
+pip install -r requirements.txt
+python main.py --scooters 5 --interval 1.0
 ```
 
 ### Dashboard
@@ -328,31 +302,6 @@ npm run dev
 ---
 
 ## API Reference
-
-### Week-1 — `POST /predict/lr`
-
-Predicts charging load (kWh) using the Linear Regression model.
-
-**Body:** flat JSON with 42 pre-processed, StandardScaler-scaled feature keys
-(see `postman_test_data.json` for a complete example).
-
-**Response:**
-```json
-{ "prediction": 12.34 }
-```
-
----
-
-### Week-1 — `POST /predict/pytorch`
-
-Predicts charging load (kWh) using the PyTorch neural network.
-
-**Body:**
-```json
-{ "input": [/* 42 floats in feature_columns.json order */] }
-```
-
----
 
 ### XModel — `GET /health`
 
@@ -415,3 +364,77 @@ Not suitable for production use — rolling window features are computed on
 synthetic constant history.
 
 **Body:** single reading object (same keys as one element of `readings` above).
+
+---
+
+### EV-Pulse AI Service — `GET /health`
+
+Health check endpoint for the AI service.
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "model_source": "/path/to/XModel/production",
+  "model_version": "1.0.0",
+  "model_type": "XGBoost regressor + XGBoost classifier",
+  "features_expected": 87,
+  "critical_threshold_h": 24.0
+}
+```
+
+---
+
+### EV-Pulse AI Service — `POST /predict`
+
+Predicts RUL and maintenance alerts using the XModel production artefacts.
+Accepts the same payload format as XModel `/predict` endpoint.
+
+**Body:** Same as XModel `/predict` endpoint (vehicle_id + readings array).
+
+**Response:** Same as XModel `/predict` endpoint.
+
+---
+
+### EV-Pulse AI Service — `POST /predict/single`
+
+Quick-test endpoint that accepts a single reading and pads history internally.
+Same payload and response format as XModel `/predict/single`.
+
+---
+
+### EV-Pulse Ingestion Service — `GET /health`
+
+Health check endpoint for the Go ingestion service.
+
+**Response:** `ok`
+
+---
+
+### EV-Pulse Ingestion Service — `GET /api/scooters`
+
+Returns a snapshot of the latest telemetry for all scooters from the in-memory hub.
+
+**Response:**
+```json
+[
+  {
+    "scooter_id": "SC-001",
+    "timestamp": "2024-01-01T00:00:00Z",
+    "battery_temp_c": 45.2,
+    "battery_voltage": 52.1,
+    "motor_rpm": 850.0,
+    "odometer_km": 123.456,
+    "status": "nominal"
+  }
+]
+```
+
+---
+
+### EV-Pulse Ingestion Service — `WebSocket /ws`
+
+WebSocket endpoint for real-time telemetry updates. Each message contains a single
+telemetry reading with the same schema as `/api/scooters` response items.
+#   E V - P u l s e  
+ 

@@ -7,12 +7,14 @@ import signal
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 from dotenv import load_dotenv
 from paho.mqtt import client as mqtt
 
 
-load_dotenv()
+REPO_DIR = Path(__file__).resolve().parents[2]
+load_dotenv(REPO_DIR / ".env")
 RUNNING = True
 
 
@@ -96,4 +98,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

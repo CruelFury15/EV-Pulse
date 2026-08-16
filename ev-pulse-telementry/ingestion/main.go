@@ -169,7 +169,7 @@ func influxWriteEndpoint(baseURL, database string) string {
 }
 
 func main() {
-	_ = godotenv.Load("../.env", ".env")
+	_ = godotenv.Load("../../.env", "../.env", ".env")
 
 	mqttBroker := getenv("MQTT_BROKER", "tcp://localhost:1883")
 	mqttTopic := getenv("MQTT_TOPIC", "evpulse/telemetry/+")
