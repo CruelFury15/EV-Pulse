@@ -436,5 +436,5 @@ Returns a snapshot of the latest telemetry for all scooters from the in-memory h
 
 WebSocket endpoint for real-time telemetry updates. Each message contains a single
 telemetry reading with the same schema as `/api/scooters` response items.
-#   E V - P u l s e  
+
  
