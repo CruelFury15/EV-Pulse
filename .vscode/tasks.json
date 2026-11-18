@@ -1,0 +1,141 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "EV Pulse: Start XModel API",
+      "type": "process",
+      "command": "${command:python.interpreterPath}",
+      "args": ["app.py"],
+      "options": {
+        "cwd": "${workspaceFolder}\\XModel"
+      },
+      "isBackground": true,
+      "problemMatcher": [
+        {
+          "owner": "ev-pulse-xmodel",
+          "pattern": { "regexp": ".*" },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": ".*",
+            "endsPattern": "Running on http://"
+          }
+        }
+      ],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "EV Pulse: Start AI service",
+      "type": "process",
+      "command": "${command:python.interpreterPath}",
+      "args": ["main.py"],
+      "options": {
+        "cwd": "${workspaceFolder}\\ev-pulse-telementry\\ai-service"
+      },
+      "isBackground": true,
+      "problemMatcher": [
+        {
+          "owner": "ev-pulse-ai",
+          "pattern": { "regexp": ".*" },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": ".*",
+            "endsPattern": "Running on http://"
+          }
+        }
+      ],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "EV Pulse: Start ingestion",
+      "type": "process",
+      "command": "go",
+      "args": ["run", "."],
+      "options": {
+        "cwd": "${workspaceFolder}\\ev-pulse-telementry\\ingestion"
+      },
+      "isBackground": true,
+      "problemMatcher": [
+        {
+          "owner": "ev-pulse-ingestion",
+          "pattern": { "regexp": ".*" },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": ".*",
+            "endsPattern": "subscribed to"
+          }
+        }
+      ],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "EV Pulse: Start simulator",
+      "type": "process",
+      "command": "${command:python.interpreterPath}",
+      "args": ["main.py", "--scooters", "5", "--interval", "1.0"],
+      "options": {
+        "cwd": "${workspaceFolder}\\ev-pulse-telementry\\simulator"
+      },
+      "isBackground": true,
+      "problemMatcher": [
+        {
+          "owner": "ev-pulse-simulator",
+          "pattern": { "regexp": ".*" },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": ".*",
+            "endsPattern": "evpulse/telemetry/"
+          }
+        }
+      ],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "EV Pulse: Start dashboard",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": {
+        "cwd": "${workspaceFolder}\\ev-pulse-telementry\\dashboard"
+      },
+      "isBackground": true,
+      "problemMatcher": [
+        {
+          "owner": "ev-pulse-dashboard",
+          "pattern": { "regexp": ".*" },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": ".*",
+            "endsPattern": "Local:"
+          }
+        }
+      ],
+      "presentation": {
+        "panel": "dedicated",
+        "reveal": "always"
+      }
+    },
+    {
+      "label": "EV Pulse: Start all",
+      "dependsOn": [
+        "EV Pulse: Start XModel API",
+        "EV Pulse: Start AI service",
+        "EV Pulse: Start ingestion",
+        "EV Pulse: Start simulator",
+        "EV Pulse: Start dashboard"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
+    }
+  ]
+}

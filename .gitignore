@@ -1,7 +1,7 @@
-# ── Secrets ───────────────────────────────────────────────────
+# Environment files and secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # ── Python ────────────────────────────────────────────────────
 .venv/
@@ -41,3 +41,9 @@ Thumbs.db
 
 # ── Misc ─────────────────────────────────────────────────────
 *.exe
+# Go test coverage artifacts
+coverage
+coverage.out
+
+# Simulator runtime state
+ev-pulse-telementry/simulator/state/scooter_state.json

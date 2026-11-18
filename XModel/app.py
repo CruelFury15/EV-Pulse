@@ -261,10 +261,10 @@ def predict_single():
     np.random.seed(0)
     rows = []
     for ts in timestamps:
-        row = {"Timestamp": ts}
+        row: dict[str, float | int | pd.Timestamp] = {"Timestamp": ts}
         for k in RAW_SENSORS:
             noise = np.random.normal(0, abs(vals[k]) * 0.001 + 0.01)
-            row[k] = vals[k] + noise if k != "Load_Weight" else vals[k]
+            row[k] = float(vals[k] + noise) if k != "Load_Weight" else int(vals[k])
         rows.append(row)
     # Last row is the actual reading (no noise)
     rows[-1] = {"Timestamp": anchor_ts, **vals}

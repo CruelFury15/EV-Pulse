@@ -1,13 +1,3 @@
-"""
-EV Predictive Maintenance — Production RUL Pipeline
-=====================================================
-Dataset  : EV_Predictive_Maintenance_Dataset.csv
-Models   : XGBoost Regressor (RUL prediction) +
-           XGBoost Classifier (critical failure alert)
-Split    : GroupShuffleSplit by Vehicle_ID (no lifecycle leakage)
-Saved to : production/
-"""
-
 import os
 import json
 import warnings
@@ -28,9 +18,6 @@ import matplotlib.gridspec as gridspec
 warnings.filterwarnings("ignore")
 np.random.seed(42)
 
-# ─────────────────────────────────────────────────────────────
-# CONFIG
-# ─────────────────────────────────────────────────────────────
 BASE_DIR          = os.path.dirname(os.path.abspath(__file__))
 DATA_PATH         = os.path.join(BASE_DIR, "EV_Predictive_Maintenance_Dataset.csv")
 OUTPUT_DIR        = os.path.join(BASE_DIR, "production")
@@ -51,9 +38,6 @@ NOISE_SENSORS = ["Power_Consumption", "Motor_Torque"]
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 1 — LOAD & VALIDATE
-# ─────────────────────────────────────────────────────────────
 def load_and_validate(path: str) -> pd.DataFrame:
     print("\n" + "="*60)
     print("STEP 1: LOAD & VALIDATE")
@@ -87,9 +71,6 @@ def load_and_validate(path: str) -> pd.DataFrame:
     return df
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 2 — FEATURE ENGINEERING (per-vehicle, no look-ahead)
-# ─────────────────────────────────────────────────────────────
 def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     print("\n" + "="*60)
     print("STEP 2: FEATURE ENGINEERING")
@@ -103,9 +84,6 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
         lc_len = len(grp)
         rul_max = grp["RUL_hours"].max()
 
-        # ── Elapsed hours since first observation (production-safe) ──
-        # In production you know when the vehicle entered service.
-        # This does NOT use RUL_hours in any way.
         first_ts = grp["Timestamp"].iloc[0]
         grp["elapsed_hours"] = (
             (grp["Timestamp"] - first_ts).dt.total_seconds() / 3600
@@ -148,10 +126,6 @@ def engineer_features(df: pd.DataFrame) -> pd.DataFrame:
     print(f"  Final shape : {df_fe.shape}")
     return df_fe
 
-
-# ─────────────────────────────────────────────────────────────
-# STEP 3 — VEHICLE-AWARE TRAIN / TEST SPLIT
-# ─────────────────────────────────────────────────────────────
 def split_by_vehicle(df: pd.DataFrame):
     print("\n" + "="*60)
     print("STEP 3: VEHICLE-AWARE TRAIN/TEST SPLIT")
@@ -190,9 +164,6 @@ def split_by_vehicle(df: pd.DataFrame):
             y_train_cls, y_test_cls, train_df, test_df, feature_cols)
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 4 — SCALING
-# ─────────────────────────────────────────────────────────────
 def scale_features(X_train, X_test):
     print("\n" + "="*60)
     print("STEP 4: FEATURE SCALING")
@@ -205,12 +176,7 @@ def scale_features(X_train, X_test):
     print(f"  Scaler fit on {X_train_s.shape[0]:,} training rows")
     return X_train_s, X_test_s, scaler
 
-
-# ─────────────────────────────────────────────────────────────
-# STEP 5 — CROSS-VALIDATION (GroupKFold — vehicle-aware)
-# ─────────────────────────────────────────────────────────────
-def cross_validate(X_train, y_train_reg, y_train_cls,
-                   train_df, feature_cols, reg_params, cls_params):
+def cross_validate(X_train, y_train_reg, y_train_cls,train_df, feature_cols, reg_params, cls_params):
     print("\n" + "="*60)
     print("STEP 5: GROUP K-FOLD CROSS-VALIDATION")
     print("="*60)
@@ -267,9 +233,6 @@ def cross_validate(X_train, y_train_reg, y_train_cls,
     }
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 6 — TRAIN FINAL MODELS
-# ─────────────────────────────────────────────────────────────
 def train_final_models(X_train_s, X_test_s,
                        y_train_reg, y_test_reg,
                        y_train_cls, y_test_cls,
@@ -340,9 +303,6 @@ def train_final_models(X_train_s, X_test_s,
     return reg_model, cls_model, reg_preds, cls_probs, rmse, mae, r2, auc
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 7 — THRESHOLD OPTIMISATION
-# ─────────────────────────────────────────────────────────────
 def optimise_threshold(y_test_cls, cls_probs):
     print("\n" + "="*60)
     print("STEP 7: THRESHOLD OPTIMISATION")
@@ -366,9 +326,6 @@ def optimise_threshold(y_test_cls, cls_probs):
     return opt_thresh
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 8 — HYBRID ALERT SYSTEM
-# ─────────────────────────────────────────────────────────────
 def hybrid_alerts(reg_preds, cls_probs, opt_thresh, y_test_cls, y_test_reg):
     print("\n" + "="*60)
     print("STEP 8: HYBRID ALERT SYSTEM")
@@ -405,9 +362,6 @@ def hybrid_alerts(reg_preds, cls_probs, opt_thresh, y_test_cls, y_test_reg):
     return alerts, prec, rec, f1
 
 
-# ─────────────────────────────────────────────────────────────
-# STEP 9 — DIAGNOSTICS & PLOTS
-# ─────────────────────────────────────────────────────────────
 def plot_diagnostics(y_test_reg, reg_preds, cls_probs,
                      y_test_cls, feature_cols, reg_model, cls_model):
     print("\n" + "="*60)
@@ -481,10 +435,6 @@ def plot_diagnostics(y_test_reg, reg_preds, cls_probs,
     plt.close()
     print(f"  Saved → {plot_path}")
 
-
-# ─────────────────────────────────────────────────────────────
-# STEP 10 — SAVE ARTEFACTS
-# ─────────────────────────────────────────────────────────────
 def save_artefacts(reg_model, cls_model, scaler,
                    feature_cols, opt_thresh,
                    rmse, mae, r2, auc,
@@ -534,16 +484,15 @@ def save_artefacts(reg_model, cls_model, scaler,
     print(f"  metadata.json    → {OUTPUT_DIR}/")
 
 
-# ─────────────────────────────────────────────────────────────
+
 # HYPERPARAMETERS
-# ─────────────────────────────────────────────────────────────
 # Tuned for:
-#   - n_estimators + early stopping  → avoids overfitting from too many trees
-#   - max_depth=5                    → enough capacity without memorising noise
-#   - min_child_weight=5             → prevents splits on tiny leaf populations
-#   - subsample/colsample=0.8        → row & column bagging (regularisation)
-#   - reg_alpha / reg_lambda         → L1 + L2 weight regularisation
-#   - learning_rate=0.05             → slow learning, better generalisation
+#   - n_estimators + early stopping
+#   - max_depth=5
+#   - min_child_weight=5
+#   - subsample/colsample=0.8
+#   - reg_alpha / reg_lambda
+#   - learning_rate=0.05
 
 REG_PARAMS = {
     "objective"       : "reg:squarederror",
@@ -578,9 +527,6 @@ CLS_PARAMS = {
 }
 
 
-# ─────────────────────────────────────────────────────────────
-# MAIN
-# ─────────────────────────────────────────────────────────────
 def main():
     print("\n" + "="*60)
     print("  EV PREDICTIVE MAINTENANCE — RUL PIPELINE v1.0")

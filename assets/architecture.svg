@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="860" viewBox="0 0 1280 860" role="img" aria-labelledby="title description">
+  <title id="title">EV-Pulse system architecture</title>
+  <desc id="description">Implemented telemetry flows from the EV simulator through Mosquitto and Go ingestion to InfluxDB, the REST API, and WebSocket-connected React dashboard. Experimental XModel training and inference services are shown separately, with dashed planned integrations.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#52708f"/>
+    </marker>
+    <marker id="arrow-planned" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7b8794"/>
+    </marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; }
+      .title { fill: #102a43; font-size: 30px; font-weight: 700; }
+      .section { fill: #334e68; font-size: 17px; font-weight: 700; letter-spacing: 1px; }
+      .node { fill: #0b3a75; stroke: #1f78d1; stroke-width: 2; }
+      .node-text { fill: #ffffff; font-size: 17px; font-weight: 600; text-anchor: middle; }
+      .node-subtext { fill: #d7e8f7; font-size: 13px; text-anchor: middle; }
+      .arrow { fill: none; stroke: #52708f; stroke-width: 2.5; marker-end: url(#arrow); }
+      .planned-arrow { fill: none; stroke: #7b8794; stroke-width: 2.5; stroke-dasharray: 8 6; marker-end: url(#arrow-planned); }
+      .edge-label { fill: #486581; font-size: 13px; text-anchor: middle; }
+      .panel { fill: #f5f8fb; stroke: #d9e2ec; stroke-width: 1.5; }
+      .ml-panel { fill: #f8fafc; stroke: #aab7c4; stroke-width: 1.5; stroke-dasharray: 8 6; }
+      .ml-node { fill: #e8f0f8; stroke: #627d98; stroke-width: 1.8; }
+      .ml-text { fill: #243b53; font-size: 15px; font-weight: 600; text-anchor: middle; }
+      .legend { fill: #486581; font-size: 13px; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="860" fill="#ffffff"/>
+  <text class="title" x="48" y="52">EV-Pulse System Architecture</text>
+
+  <rect class="panel" x="32" y="78" width="1216" height="395" rx="18"/>
+  <text class="section" x="58" y="112">LIVE TELEMETRY PIPELINE</text>
+
+  <rect class="node" x="70" y="166" width="210" height="76" rx="14"/>
+  <text class="node-text" x="175" y="211">EV Simulator</text>
+
+  <rect class="node" x="390" y="166" width="240" height="76" rx="14"/>
+  <text class="node-text" x="510" y="199">Mosquitto MQTT</text>
+  <text class="node-subtext" x="510" y="222">Broker</text>
+
+  <rect class="node" x="740" y="166" width="260" height="76" rx="14"/>
+  <text class="node-text" x="870" y="199">Go Ingestion</text>
+  <text class="node-subtext" x="870" y="222">Service</text>
+
+  <path class="arrow" d="M280 204 H382"/>
+  <text class="edge-label" x="331" y="190">Telemetry</text>
+  <path class="arrow" d="M630 204 H732"/>
+  <text class="edge-label" x="681" y="190">MQTT messages</text>
+
+  <rect class="node" x="150" y="342" width="230" height="76" rx="14"/>
+  <text class="node-text" x="265" y="387">InfluxDB</text>
+
+  <rect class="node" x="520" y="342" width="230" height="76" rx="14"/>
+  <text class="node-text" x="635" y="375">REST Snapshot</text>
+  <text class="node-subtext" x="635" y="398">API</text>
+
+  <rect class="node" x="890" y="342" width="260" height="76" rx="14"/>
+  <text class="node-text" x="1020" y="375">WebSocket Hub</text>
+  <text class="node-subtext" x="1020" y="398">Live telemetry</text>
+
+  <path class="arrow" d="M820 242 C820 290 265 286 265 334"/>
+  <text class="edge-label" x="520" y="280">Time-series writes</text>
+  <path class="arrow" d="M870 242 C870 288 635 286 635 334"/>
+  <text class="edge-label" x="760" y="302">Snapshot state</text>
+  <path class="arrow" d="M920 242 C920 288 1020 286 1020 334"/>
+  <text class="edge-label" x="1000" y="280">Live broadcasts</text>
+
+  <rect class="node" x="520" y="520" width="260" height="76" rx="14"/>
+  <text class="node-text" x="650" y="553">React Dashboard</text>
+  <text class="node-subtext" x="650" y="576">Initial snapshot + live updates</text>
+  <path class="arrow" d="M635 418 V512"/>
+  <text class="edge-label" x="674" y="475">Initial load</text>
+  <path class="arrow" d="M1020 418 C1020 480 780 462 780 558"/>
+  <text class="edge-label" x="930" y="478">Real-time updates</text>
+
+  <rect class="ml-panel" x="32" y="632" width="1216" height="186" rx="18"/>
+  <text class="section" x="58" y="668">EXPERIMENTAL XMODEL TRACK</text>
+  <text class="legend" x="1220" y="668" text-anchor="end">Dashed arrows = planned integration</text>
+
+  <rect class="ml-node" x="72" y="710" width="210" height="70" rx="12"/>
+  <text class="ml-text" x="177" y="741">XModel Training</text>
+  <text class="ml-text" x="177" y="761">Pipeline</text>
+
+  <rect class="ml-node" x="360" y="710" width="220" height="70" rx="12"/>
+  <text class="ml-text" x="470" y="741">XGBoost + Scaler</text>
+  <text class="ml-text" x="470" y="761">Artifacts</text>
+
+  <rect class="ml-node" x="658" y="710" width="220" height="70" rx="12"/>
+  <text class="ml-text" x="768" y="741">Flask Inference</text>
+  <text class="ml-text" x="768" y="761">APIs</text>
+
+  <rect class="ml-node" x="956" y="710" width="230" height="70" rx="12"/>
+  <text class="ml-text" x="1071" y="751">RUL Predictions</text>
+
+  <path class="arrow" d="M282 745 H352"/>
+  <path class="arrow" d="M580 745 H650"/>
+  <path class="arrow" d="M878 745 H948"/>
+  <path class="planned-arrow" d="M265 418 C265 590 177 590 177 702"/>
+  <text class="edge-label" x="230" y="572">Lifecycle data feed</text>
+  <path class="planned-arrow" d="M1071 710 C1071 640 780 640 780 604"/>
+  <text class="edge-label" x="934" y="626">Dashboard integration</text>
+</svg>
