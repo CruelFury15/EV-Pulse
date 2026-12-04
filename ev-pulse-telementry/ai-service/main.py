@@ -38,7 +38,7 @@ DEGRADING_SENSORS = [
 ]
 ALL_SENSORS = DEGRADING_SENSORS + ["Power_Consumption", "Motor_Torque"]
 ROLLING_WINDOWS = {"1h": 4, "6h": 24, "24h": 96}
-MIN_ROWS = 96
+MIN_ROWS = 97
 
 PORT = int(os.getenv("EVPULSE_AI_PORT", os.getenv("XMODEL_API_PORT", "8000")))
 DEBUG = os.getenv("EVPULSE_AI_DEBUG", os.getenv("XMODEL_DEBUG", "false")).lower() == "true"

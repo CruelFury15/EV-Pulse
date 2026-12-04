@@ -16,7 +16,7 @@ The repository contains the following components:
 - A Flask AI wrapper and a separate XModel Flask API for RUL inference using locally available exported XGBoost artifacts.
 - An XModel training pipeline and experiment scripts for experimental RUL research.
 
-The live telemetry and dashboard path is implemented. The Flask ML services exist, but they are not called by the current React dashboard or Go ingestion service.
+The live telemetry and dashboard path is implemented. The Go ingestion service is configured to send inference requests to the standalone XModel API at `http://127.0.0.1:5001/predict`. The React dashboard does not currently display XModel predictions.
 
 ## Key Features
 
@@ -41,9 +41,9 @@ The ML features are research functionality. Their existence does not establish v
 
 ## System Architecture
 
-![EV-Pulse architecture diagram](assets/architecture.svg)
+![EV-Pulse architecture diagram](assets/Ev-Pulse-Architecture.png)
 
-The solid arrows show the implemented telemetry and dashboard paths. Dashed arrows show planned ML integrations. XModel is not currently called by the ingestion service or React dashboard.
+The solid arrows show the implemented telemetry and dashboard paths. The Go-to-XModel HTTP request path is active in the local configuration; the React dashboard is not currently connected to XModel predictions.
 
 ## Technology Stack
 
@@ -75,7 +75,7 @@ EV-Pulse/
 |   |-- settings.json
 |   `-- tasks.json
 |-- assets/
-|   `-- architecture.svg
+|   `-- Ev-Pulse-Architecture.png
 |-- ev-pulse-telementry/
 |   |-- ai-service/
 |   |   |-- main.py
@@ -198,7 +198,18 @@ Pop-Location
 
 ### 4. Start external dependencies
 
-Start Mosquitto and InfluxDB separately using the binaries or services installed on your machine. Configure them to match the values in `.env` and ensure the configured InfluxDB database exists.
+Start the Mosquitto broker using the installation or Windows service configured on your machine. The broker must be reachable at the `MQTT_BROKER` address in `.env` (normally `tcp://localhost:1883`).
+
+For this local Windows setup, start InfluxDB 3 in a separate PowerShell terminal:
+
+```powershell
+& "C:\influxdb3\influxdb3.exe" serve `
+    --node-id evpulse-local `
+    --object-store file `
+    --data-dir "C:\Directory\Repository\EV-Pulse\ev-pulse-telementry\data\influxdb3"
+```
+
+Keep this terminal open. Run InfluxDB normally; do not add the admin-token recovery flag during routine startup. The `.env` file must contain the valid `INFLUXDB3_TOKEN` and the matching database name.
 
 ### 5. Prepare XModel separately (optional)
 
@@ -210,52 +221,60 @@ The research dataset and exported model artifacts are not committed to this repo
 
 The repository does not distribute the research dataset or trained model artifacts. The telemetry simulator, Go ingestion service, and dashboard can be run without the ML artifacts.
 
-## Running the Application
+## Running the Application (Windows PowerShell)
 
-Run each application component in a **separate terminal**. Mosquitto and InfluxDB must already be running.
+The commands below use the current local repository path:
+
+`C:\Directory\Repository\EV-Pulse`
+
+Open a **separate PowerShell terminal for each long-running service**. Start Mosquitto and InfluxDB first. Keep each service terminal open.
 
 **Terminal 1 - Go ingestion service**
 
 ```powershell
-Set-Location .\ev-pulse-telementry\ingestion
+Set-Location "C:\Directory\Repository\EV-Pulse\ev-pulse-telementry\ingestion"
 go run .
 ```
 
 **Terminal 2 - Telemetry simulator**
 
+Use the repository virtual environment from the repository root:
+
 ```powershell
-Set-Location .\ev-pulse-telementry\simulator
-python main.py --scooters 5 --interval 1.0
+Set-Location "C:\Directory\Repository\EV-Pulse"
+.\.venv\Scripts\python.exe .\ev-pulse-telementry\simulator\main.py --scooters 5 --interval 1.0
 ```
 
-**Terminal 3 - React dashboard**
+**Terminal 3 - Standalone XModel Flask API**
+
+This is the API called by Go ingestion. Its configured endpoint is `http://127.0.0.1:5001/predict`.
 
 ```powershell
-Set-Location .\ev-pulse-telementry\dashboard
+Set-Location "C:\Directory\Repository\EV-Pulse"
+.\.venv\Scripts\python.exe .\XModel\app.py
+```
+
+Expected local API address: `http://127.0.0.1:5001`
+
+**Terminal 4 - React dashboard**
+
+```powershell
+Set-Location "C:\Directory\Repository\EV-Pulse\ev-pulse-telementry\dashboard"
 npm run dev
 ```
 
 Open `http://localhost:5173` in your browser.
 
-### Optional ML APIs
+### Optional: EV-Pulse AI wrapper
 
-Start these only after the XModel dependencies and required production artifacts are available.
-
-**Terminal 4 - EV-Pulse AI wrapper**
+The separate AI wrapper runs on port `8000`. It is not required for the Go-to-XModel integration described above. Start it only when you specifically need to test that separate service:
 
 ```powershell
-Set-Location .\ev-pulse-telementry\ai-service
-python main.py
+Set-Location "C:\Directory\Repository\EV-Pulse"
+.\.venv\Scripts\python.exe .\ev-pulse-telementry\ai-service\main.py
 ```
 
-**Terminal 5 - Standalone XModel API**
-
-```powershell
-Set-Location .\XModel
-python app.py
-```
-
-The VS Code workspace includes individual startup tasks and an `EV Pulse: Start all` task. The combined task attempts to start the XModel API, AI wrapper, ingestion service, simulator, and dashboard. Use it only after configuring all dependencies and preparing the ML artifacts; Mosquitto and InfluxDB still need to be started separately.
+Do not start both Flask services merely to enable Go inference. Go uses `XMODEL_PREDICT_URL`, which is configured locally as `http://127.0.0.1:5001/predict`.
 
 ## Testing
 
@@ -306,8 +325,8 @@ Strong internal experimental metrics do not establish real-world predictive perf
 ## Known Limitations
 
 - The React dashboard is not connected to XModel or the EV-Pulse AI service.
-- The ingestion service does not currently call the ML APIs or publish RUL predictions.
-- The dashboard telemetry fields and XModel sensor fields do not form an established live feature pipeline.
+- The Go ingestion service sends HTTP inference requests to the configured XModel `/predict` endpoint. This does not by itself establish that the model inputs are semantically aligned with the research training data or that the returned RUL estimates are validated.
+- The dashboard does not currently display XModel predictions. The compatibility and scientific validity of the live telemetry-to-XModel feature pipeline still require separate verification.
 - `/predict/single` pads a synthetic 24-hour history and is a validation convenience, not a production RUL measurement.
 - MQTT and HTTP communication are intended for local development unless separately secured.
 - InfluxDB restoration depends on query support and credentials in the configured server.

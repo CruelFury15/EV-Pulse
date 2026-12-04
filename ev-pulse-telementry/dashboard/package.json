@@ -1,8 +1,9 @@
 {
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
+    "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test src/prediction-state.test.mjs src/maintenance-alert-state.test.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.4",

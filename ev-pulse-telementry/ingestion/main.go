@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	mqtt "github.com/eclipse/paho.mqtt.golang"
-	"github.com/gorilla/websocket"
-	"github.com/joho/godotenv"
 	"io"
 	"log"
 	"math"
@@ -14,11 +11,16 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/gorilla/websocket"
+	"github.com/joho/godotenv"
 )
 
 // ============================================================
@@ -26,14 +28,117 @@ import (
 // ============================================================
 
 type Telemetry struct {
-	ScooterID      string    `json:"scooter_id"`
-	Timestamp      time.Time `json:"timestamp"`
-	BatteryTempC   float64   `json:"battery_temp_c"`
-	BatteryVoltage float64   `json:"battery_voltage"`
-	MotorRPM       float64   `json:"motor_rpm"`
-	OdometerKM     float64   `json:"odometer_km"`
-	Status         string    `json:"status"`
-	DataState      string    `json:"data_state"`
+	ScooterID          string     `json:"scooter_id"`
+	Timestamp          time.Time  `json:"timestamp"`
+	BatteryTempC       float64    `json:"battery_temp_c"`
+	BatteryVoltage     float64    `json:"battery_voltage"`
+	MotorRPM           float64    `json:"motor_rpm"`
+	OdometerKM         float64    `json:"odometer_km"`
+	MotorTemperature   *float64   `json:"Motor_Temperature,omitempty"`
+	BatteryTemperature *float64   `json:"Battery_Temperature,omitempty"`
+	MotorVibration     *float64   `json:"Motor_Vibration,omitempty"`
+	SoH                *float64   `json:"SoH,omitempty"`
+	PowerConsumption   *float64   `json:"Power_Consumption,omitempty"`
+	LoadWeight         *float64   `json:"Load_Weight,omitempty"`
+	MotorTorque        *float64   `json:"Motor_Torque,omitempty"`
+	BrakePadWear       *float64   `json:"Brake_Pad_Wear,omitempty"`
+	ModelTimestamp     *time.Time `json:"model_timestamp,omitempty"`
+	DataSource         *string    `json:"data_source,omitempty"`
+	Status             string     `json:"status"`
+	DataState          string     `json:"data_state"`
+}
+
+const modelHistoryLimit = 400
+
+type ModelHistoryManager struct {
+	mu       sync.RWMutex
+	readings map[string][]Telemetry
+}
+
+func NewModelHistoryManager() *ModelHistoryManager {
+	return &ModelHistoryManager{
+		readings: make(map[string][]Telemetry),
+	}
+}
+
+func (m *ModelHistoryManager) Add(t Telemetry) bool {
+	if !validModelReading(t) {
+		return false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	readings := m.readings[t.ScooterID]
+	for _, reading := range readings {
+		if reading.ModelTimestamp.Equal(*t.ModelTimestamp) {
+			return false
+		}
+	}
+
+	if len(readings) > 0 &&
+		t.ModelTimestamp.Before(*readings[0].ModelTimestamp) {
+		return false
+	}
+
+	if len(readings) == modelHistoryLimit &&
+		t.ModelTimestamp.After(*readings[0].ModelTimestamp) &&
+		t.ModelTimestamp.Before(*readings[1].ModelTimestamp) {
+		return false
+	}
+
+	readings = append(readings, cloneTelemetry(t))
+	sort.Slice(readings, func(i, j int) bool {
+		return readings[i].ModelTimestamp.Before(*readings[j].ModelTimestamp)
+	})
+
+	if len(readings) > modelHistoryLimit {
+		retained := make([]Telemetry, 0, modelHistoryLimit)
+		retained = append(retained, readings[0])
+		retained = append(retained, readings[len(readings)-modelHistoryLimit+1:]...)
+		readings = retained
+	}
+
+	m.readings[t.ScooterID] = readings
+	return true
+}
+
+func (m *ModelHistoryManager) Restore(items []Telemetry) {
+	ordered := append([]Telemetry(nil), items...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].ScooterID != ordered[j].ScooterID {
+			return ordered[i].ScooterID < ordered[j].ScooterID
+		}
+		if ordered[i].ModelTimestamp == nil {
+			return ordered[j].ModelTimestamp != nil
+		}
+		if ordered[j].ModelTimestamp == nil {
+			return false
+		}
+		return ordered[i].ModelTimestamp.Before(*ordered[j].ModelTimestamp)
+	})
+
+	for _, item := range ordered {
+		m.Add(item)
+	}
+}
+
+func (m *ModelHistoryManager) Readings(scooterID string) []Telemetry {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	readings := m.readings[scooterID]
+	snapshot := make([]Telemetry, len(readings))
+	for i, reading := range readings {
+		snapshot[i] = cloneTelemetry(reading)
+	}
+	return snapshot
+}
+
+func (m *ModelHistoryManager) Count(scooterID string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.readings[scooterID])
 }
 
 type HealthThresholds struct {
@@ -85,10 +190,12 @@ const (
 )
 
 type Client struct {
-	conn      *websocket.Conn
-	send      chan Telemetry
-	done      chan struct{}
-	closeOnce sync.Once
+	conn                 *websocket.Conn
+	send                 chan Telemetry
+	predictionSend       chan PredictionEvent
+	maintenanceAlertSend chan MaintenanceAlertEvent
+	done                 chan struct{}
+	closeOnce            sync.Once
 }
 
 func (c *Client) shutdown() {
@@ -114,6 +221,7 @@ type Hub struct {
 	pingInterval   time.Duration
 	pongWait       time.Duration
 	allowedOrigins map[string]struct{}
+	auth           serviceAuthConfig
 }
 
 func (h *Hub) Shutdown(ctx context.Context) error {
@@ -234,6 +342,62 @@ func (h *Hub) Broadcast(t Telemetry) {
 	}
 }
 
+// BroadcastPrediction queues a persisted prediction without changing telemetry
+// snapshots or writing to client connections while holding the Hub lock.
+func (h *Hub) BroadcastPrediction(event PredictionEvent) int {
+	var slowClients []*Client
+
+	h.mu.Lock()
+	for client := range h.clients {
+		select {
+		case client.predictionSend <- event:
+		default:
+			delete(h.clients, client)
+			slowClients = append(slowClients, client)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, client := range slowClients {
+		client.shutdown()
+	}
+	return len(slowClients)
+}
+
+func (h *Hub) BroadcastMaintenanceAlert(event MaintenanceAlertEvent) int {
+	var slowClients []*Client
+
+	h.mu.Lock()
+	for client := range h.clients {
+		select {
+		case client.maintenanceAlertSend <- event:
+		default:
+			delete(h.clients, client)
+			slowClients = append(slowClients, client)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, client := range slowClients {
+		client.shutdown()
+	}
+	return len(slowClients)
+}
+
+func persistAndBroadcastPrediction(
+	ctx context.Context,
+	persister *PredictionPersister,
+	hub *Hub,
+	result PredictionResult,
+) (bool, int, error) {
+	written, err := persister.PersistWithOutcome(ctx, result)
+	if err != nil || !written {
+		return written, 0, err
+	}
+
+	return true, hub.BroadcastPrediction(newPredictionEvent(result)), nil
+}
+
 // removeClient unregisters and shuts down a client safely.
 func (h *Hub) removeClient(client *Client) {
 	h.mu.Lock()
@@ -287,6 +451,28 @@ func (h *Hub) writePump(
 			}
 
 			if err := client.conn.WriteJSON(item); err != nil {
+				return
+			}
+
+		case event := <-client.predictionSend:
+			if err := client.conn.SetWriteDeadline(
+				time.Now().Add(writeWait),
+			); err != nil {
+				return
+			}
+
+			if err := client.conn.WriteJSON(event); err != nil {
+				return
+			}
+
+		case event := <-client.maintenanceAlertSend:
+			if err := client.conn.SetWriteDeadline(
+				time.Now().Add(writeWait),
+			); err != nil {
+				return
+			}
+
+			if err := client.conn.WriteJSON(event); err != nil {
 				return
 			}
 
@@ -346,6 +532,17 @@ func (h *Hub) readPump(client *Client) {
 // ============================================================
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
+	if !h.auth.authorized(r) {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
+	origin := r.Header.Get("Origin")
+	if origin == "" || !isOriginAllowed(origin, h.allowedOrigins) {
+		writeJSONError(w, http.StatusForbidden, "origin not allowed")
+		return
+	}
+
 	upgrader := websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
@@ -359,14 +556,16 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("websocket upgrade failed: %v", err)
+		log.Printf("websocket upgrade failed")
 		return
 	}
 
 	client := &Client{
-		conn: conn,
-		send: make(chan Telemetry, clientSendBuffer),
-		done: make(chan struct{}),
+		conn:                 conn,
+		send:                 make(chan Telemetry, clientSendBuffer),
+		predictionSend:       make(chan PredictionEvent, clientSendBuffer),
+		maintenanceAlertSend: make(chan MaintenanceAlertEvent, clientSendBuffer),
+		done:                 make(chan struct{}),
 	}
 
 	// Snapshot capture and client registration are atomic
@@ -464,15 +663,20 @@ func withCORS(
 		origin := r.Header.Get("Origin")
 		allowed := origin != "" && isOriginAllowed(origin, allowedOrigins)
 
+		if origin != "" && !allowed {
+			writeJSONError(w, http.StatusForbidden, "origin not allowed")
+			return
+		}
+
 		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
 		}
 
 		if r.Method == http.MethodOptions {
 			if !allowed {
-				http.Error(w, "origin not allowed", http.StatusForbidden)
+				writeJSONError(w, http.StatusForbidden, "origin not allowed")
 				return
 			}
 
@@ -516,16 +720,64 @@ func escapeTag(value string) string {
 }
 
 func lineProtocol(t Telemetry) string {
+	fields := []string{
+		fmt.Sprintf(
+			"battery_temp_c=%f,battery_voltage=%f,motor_rpm=%f,odometer_km=%f",
+			t.BatteryTempC,
+			t.BatteryVoltage,
+			t.MotorRPM,
+			t.OdometerKM,
+		),
+	}
+
+	measurements := []struct {
+		name  string
+		value *float64
+	}{
+		{"Motor_Temperature", t.MotorTemperature},
+		{"Battery_Temperature", t.BatteryTemperature},
+		{"Motor_Vibration", t.MotorVibration},
+		{"SoH", t.SoH},
+		{"Power_Consumption", t.PowerConsumption},
+		{"Load_Weight", t.LoadWeight},
+		{"Motor_Torque", t.MotorTorque},
+		{"Brake_Pad_Wear", t.BrakePadWear},
+	}
+	for _, measurement := range measurements {
+		if measurement.value != nil {
+			fields = append(fields, fmt.Sprintf(
+				"%s=%s",
+				measurement.name,
+				strconv.FormatFloat(*measurement.value, 'f', -1, 64),
+			))
+		}
+	}
+	if t.ModelTimestamp != nil {
+		fields = append(fields, fmt.Sprintf(
+			`model_timestamp="%s"`,
+			escapeFieldString(t.ModelTimestamp.Format(time.RFC3339Nano)),
+		))
+	}
+	if t.DataSource != nil {
+		fields = append(fields, fmt.Sprintf(
+			`data_source="%s"`,
+			escapeFieldString(*t.DataSource),
+		))
+	}
+
 	return fmt.Sprintf(
-		"scooter_telemetry,scooter_id=%s,status=%s battery_temp_c=%f,battery_voltage=%f,motor_rpm=%f,odometer_km=%f %d",
+		"scooter_telemetry,scooter_id=%s,status=%s %s %d",
 		escapeTag(t.ScooterID),
 		escapeTag(t.Status),
-		t.BatteryTempC,
-		t.BatteryVoltage,
-		t.MotorRPM,
-		t.OdometerKM,
+		strings.Join(fields, ","),
 		t.Timestamp.UnixNano(),
 	)
+}
+
+func escapeFieldString(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	value = strings.ReplaceAll(value, `"`, `\"`)
+	return value
 }
 
 // ============================================================
@@ -605,6 +857,10 @@ func validateTelemetry(t Telemetry) error {
 		)
 	}
 
+	if err := validateOptionalModelTelemetry(t); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -650,18 +906,16 @@ func writeBatchContext(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("execute InfluxDB batch request: %w", err)
+		return fmt.Errorf(
+			"execute InfluxDB batch request: %w",
+			withoutRequestURL(err),
+		)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK ||
 		resp.StatusCode >= http.StatusMultipleChoices {
-		details, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf(
-			"InfluxDB batch write returned %s: %s",
-			resp.Status,
-			strings.TrimSpace(string(details)),
-		)
+		return fmt.Errorf("InfluxDB batch write returned %s", resp.Status)
 	}
 
 	// Drain successful responses so the HTTP transport can reuse the connection.
@@ -703,6 +957,42 @@ type queuedTelemetry struct {
 	telemetry  Telemetry
 	message    mqtt.Message
 	enqueuedAt time.Time
+}
+
+func enqueueTelemetry(
+	ctx context.Context,
+	queue chan<- queuedTelemetry,
+	modelHistory *ModelHistoryManager,
+	inferenceScheduler *InferenceScheduler,
+	telemetry Telemetry,
+	message mqtt.Message,
+) bool {
+	select {
+	case queue <- queuedTelemetry{
+		telemetry:  telemetry,
+		message:    message,
+		enqueuedAt: time.Now(),
+	}:
+		addModelReading(modelHistory, inferenceScheduler, telemetry)
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func addModelReading(
+	modelHistory *ModelHistoryManager,
+	inferenceScheduler *InferenceScheduler,
+	telemetry Telemetry,
+) bool {
+	if !modelHistory.Add(telemetry) {
+		return false
+	}
+	if inferenceScheduler != nil &&
+		modelHistory.Count(telemetry.ScooterID) >= minimumInferenceHistory {
+		inferenceScheduler.Schedule(telemetry.ScooterID)
+	}
+	return true
 }
 
 func runBatchWriter(
@@ -885,6 +1175,250 @@ func runBatchWriter(
 // INFLUXDB STARTUP RECOVERY
 // ============================================================
 
+const modelHistoryQuery = `
+SELECT scooter_id, time, model_timestamp,
+       "Motor_Temperature", "Battery_Temperature", "Motor_Vibration",
+       "SoH", "Power_Consumption", "Load_Weight", "Motor_Torque",
+       "Brake_Pad_Wear", data_source
+FROM scooter_telemetry
+WHERE model_timestamp IS NOT NULL
+  AND "Motor_Temperature" IS NOT NULL
+  AND "Battery_Temperature" IS NOT NULL
+  AND "Motor_Vibration" IS NOT NULL
+  AND "SoH" IS NOT NULL
+  AND "Power_Consumption" IS NOT NULL
+  AND "Load_Weight" IS NOT NULL
+  AND "Motor_Torque" IS NOT NULL
+  AND "Brake_Pad_Wear" IS NOT NULL
+ORDER BY scooter_id, model_timestamp
+`
+
+func checkModelHistorySchema(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	database string,
+	token string,
+) (bool, error) {
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return false, fmt.Errorf("invalid InfluxDB URL: %w", err)
+	}
+
+	parsed.Path = "/api/v3/query_sql"
+
+	params := parsed.Query()
+	params.Set("db", database)
+	params.Set("q", "SHOW COLUMNS FROM scooter_telemetry")
+	params.Set("format", "jsonl")
+	parsed.RawQuery = params.Encode()
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		parsed.String(),
+		nil,
+	)
+	if err != nil {
+		return false, fmt.Errorf("create model schema query: %w", err)
+	}
+
+	request.Header.Set("Accept", "application/json")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return false, fmt.Errorf(
+			"check model history schema: %w",
+			withoutRequestURL(err),
+		)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return false, fmt.Errorf(
+			"check model history schema: InfluxDB returned %s",
+			response.Status,
+		)
+	}
+
+	type columnRow struct {
+		ColumnName string `json:"column_name"`
+	}
+
+	required := []string{
+		"model_timestamp",
+		"Motor_Temperature",
+		"Battery_Temperature",
+		"Motor_Vibration",
+		"SoH",
+		"Power_Consumption",
+		"Load_Weight",
+		"Motor_Torque",
+		"Brake_Pad_Wear",
+		"data_source",
+	}
+
+	found := make(map[string]bool)
+	decoder := json.NewDecoder(response.Body)
+
+	for {
+		var row columnRow
+		if err := decoder.Decode(&row); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return false, fmt.Errorf("decode model schema: %w", err)
+		}
+		found[row.ColumnName] = true
+	}
+
+	present := 0
+	for _, column := range required {
+		if found[column] {
+			present++
+		}
+	}
+
+	if present == 0 {
+		return false, nil
+	}
+
+	if present != len(required) {
+		return false, fmt.Errorf(
+			"incomplete XModel schema: found %d of %d required columns",
+			present,
+			len(required),
+		)
+	}
+
+	return true, nil
+}
+
+func loadModelHistory(
+	ctx context.Context,
+	client *http.Client,
+	baseURL string,
+	database string,
+	token string,
+) ([]Telemetry, error) {
+	hasSchema, err := checkModelHistorySchema(
+		ctx,
+		client,
+		baseURL,
+		database,
+		token,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if !hasSchema {
+		log.Printf(
+			"XModel history recovery skipped: scooter_telemetry has no XModel columns yet",
+		)
+		return nil, nil
+	}
+
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid InfluxDB URL: %w", err)
+	}
+
+	parsed.Path = "/api/v3/query_sql"
+	params := parsed.Query()
+	params.Set("db", database)
+	params.Set("q", modelHistoryQuery)
+	params.Set("format", "jsonl")
+	parsed.RawQuery = params.Encode()
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		parsed.String(),
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create model history query: %w", err)
+	}
+	request.Header.Set("Accept", "application/json")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("load model history: %w", withoutRequestURL(err))
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK ||
+		response.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("load model history: InfluxDB returned %s", response.Status)
+	}
+
+	type modelHistoryRow struct {
+		ScooterID          string    `json:"scooter_id"`
+		Timestamp          string    `json:"time"`
+		ModelTimestamp     time.Time `json:"model_timestamp"`
+		MotorTemperature   *float64  `json:"Motor_Temperature"`
+		BatteryTemperature *float64  `json:"Battery_Temperature"`
+		MotorVibration     *float64  `json:"Motor_Vibration"`
+		SoH                *float64  `json:"SoH"`
+		PowerConsumption   *float64  `json:"Power_Consumption"`
+		LoadWeight         *float64  `json:"Load_Weight"`
+		MotorTorque        *float64  `json:"Motor_Torque"`
+		BrakePadWear       *float64  `json:"Brake_Pad_Wear"`
+		DataSource         *string   `json:"data_source"`
+	}
+
+	var readings []Telemetry
+	decoder := json.NewDecoder(response.Body)
+	for {
+		var row modelHistoryRow
+		if err := decoder.Decode(&row); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("decode model history row: %w", err)
+		}
+
+		timestamp, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+		if err != nil {
+			timestamp, err = time.ParseInLocation(
+				"2006-01-02T15:04:05.999999999",
+				row.Timestamp,
+				time.UTC,
+			)
+		}
+		if err != nil {
+			return nil, fmt.Errorf(
+				"invalid event timestamp for scooter %s: %w",
+				row.ScooterID,
+				err,
+			)
+		}
+
+		readings = append(readings, Telemetry{
+			ScooterID:          row.ScooterID,
+			Timestamp:          timestamp,
+			ModelTimestamp:     &row.ModelTimestamp,
+			MotorTemperature:   row.MotorTemperature,
+			BatteryTemperature: row.BatteryTemperature,
+			MotorVibration:     row.MotorVibration,
+			SoH:                row.SoH,
+			PowerConsumption:   row.PowerConsumption,
+			LoadWeight:         row.LoadWeight,
+			MotorTorque:        row.MotorTorque,
+			BrakePadWear:       row.BrakePadWear,
+			DataSource:         row.DataSource,
+		})
+	}
+
+	return readings, nil
+}
+
 func loadLatestTelemetry(
 	ctx context.Context,
 	client *http.Client,
@@ -939,7 +1473,10 @@ func loadLatestTelemetry(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("InfluxDB recovery query failed: %w", err)
+		return nil, fmt.Errorf(
+			"InfluxDB recovery query failed: %w",
+			withoutRequestURL(err),
+		)
 	}
 	defer resp.Body.Close()
 
@@ -1022,16 +1559,25 @@ func influxWriteEndpoint(
 ) (string, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
-		return "", fmt.Errorf(
-			"invalid INFLUXDB3_URL: %w",
-			err,
-		)
+		return "", fmt.Errorf("invalid INFLUXDB3_URL")
 	}
 
 	if parsed.Scheme == "" || parsed.Host == "" {
 		return "", fmt.Errorf(
 			"INFLUXDB3_URL must include a scheme and host",
 		)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", fmt.Errorf("INFLUXDB3_URL must use http or https")
+	}
+	if err := validateURLPort(parsed); err != nil {
+		return "", fmt.Errorf("INFLUXDB3_URL has an invalid port")
+	}
+	if parsed.Fragment != "" {
+		return "", fmt.Errorf("INFLUXDB3_URL must not contain a fragment")
+	}
+	if err := validateCredentialFreeURL(parsed); err != nil {
+		return "", fmt.Errorf("INFLUXDB3_URL must not contain credentials")
 	}
 
 	parsed.Path = "/api/v3/write_lp"
@@ -1045,6 +1591,43 @@ func influxWriteEndpoint(
 	return parsed.String(), nil
 }
 
+func newHTTPHandler(hub *Hub, auth serviceAuthConfig) http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	mux.Handle(
+		"/api/scooters",
+		withCORS(
+			hub.allowedOrigins,
+			auth.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					w.Header().Set("Allow", "GET, OPTIONS")
+					writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+					return
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(hub.Snapshot()); err != nil {
+					log.Printf("encode scooter snapshot failed")
+				}
+			})),
+		),
+	)
+	mux.HandleFunc("/ws", hub.ServeWS)
+
+	return withRequestBodyLimit(1<<20, mux)
+}
+
 // ============================================================
 // 14. APPLICATION ENTRY POINT
 // ============================================================
@@ -1052,20 +1635,45 @@ func influxWriteEndpoint(
 func main() {
 	_ = godotenv.Load("../../.env", "../.env", ".env")
 
-	mqttBroker := getenv(
-		"MQTT_BROKER",
-		"tcp://localhost:1883",
-	)
+	mode, err := runtimeModeFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	mqttTopic := getenv(
-		"MQTT_TOPIC",
-		"evpulse/telemetry/+",
-	)
+	mqttConfig, err := mqttClientConfigFromEnv(mode)
+	if err != nil {
+		log.Fatal(err)
+	}
+	mqttBroker := mqttConfig.Broker
+
+	mqttTopic := getenv("MQTT_TOPIC", "evpulse/telemetry/+")
 
 	httpAddr := getenv(
 		"INGESTION_HTTP_ADDR",
-		":8080",
+		"127.0.0.1:8080",
 	)
+
+	influxToken, err := requiredInfluxToken(mode)
+	if err != nil {
+		log.Fatal(err)
+	}
+	authConfig, err := serviceAuthConfigFromEnv(mode)
+	if err != nil {
+		log.Fatal(err)
+	}
+	allowedOrigins, err := parseConfiguredOrigins(
+		os.Getenv("INGESTION_ALLOWED_ORIGINS"),
+		mode,
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	inferenceConfig, err := inferenceConfigFromEnv()
+	if err != nil {
+		log.Fatalf("invalid XModel inference configuration: %v", err)
+	}
+
 	thresholds := defaultHealthThresholds()
 
 	thresholds.TempWarningC = getenvFloat(
@@ -1092,6 +1700,11 @@ func main() {
 		log.Fatalf("invalid health threshold configuration: %v", err)
 	}
 
+	maintenanceAlertConfig, err := maintenanceAlertConfigFromEnv()
+	if err != nil {
+		log.Fatalf("invalid XModel maintenance alert configuration: %v", err)
+	}
+
 	log.Printf(
 		"health thresholds: temperature warning=%.1f°C critical=%.1f°C, voltage warning=%.1fV critical=%.1fV",
 		thresholds.TempWarningC,
@@ -1104,22 +1717,25 @@ func main() {
 		"INFLUXDB3_URL",
 		"http://localhost:8181",
 	)
-
-	influxToken := getenv(
-		"INFLUXDB3_TOKEN",
-		"evpulse-dev-token",
-	)
+	if err := validateInfluxTransport(influxBaseURL, mode); err != nil {
+		log.Fatal(err)
+	}
 
 	influxDatabase := getenv(
 		"INFLUXDB3_DATABASE",
 		"telemetry",
 	)
+	log.Printf(
+		"XModel maintenance alert thresholds: warning probability=%.3f recovery probability=%.3f",
+		maintenanceAlertConfig.WarningProbabilityThreshold,
+		maintenanceAlertConfig.RecoveryProbabilityThreshold,
+	)
 
 	hub := NewHub()
+	modelHistory := NewModelHistoryManager()
 
-	hub.allowedOrigins = parseAllowedOrigins(
-		getenv("INGESTION_ALLOWED_ORIGINS", ""),
-	)
+	hub.allowedOrigins = allowedOrigins
+	hub.auth = authConfig
 
 	influxEndpoint, err := influxWriteEndpoint(
 		influxBaseURL,
@@ -1150,9 +1766,8 @@ func main() {
 		influxToken,
 	)
 
-	cancelRecovery()
-
 	if err != nil {
+		cancelRecovery()
 		log.Fatalf("vehicle state recovery failed: %v", err)
 	}
 
@@ -1162,50 +1777,159 @@ func main() {
 		"restored latest telemetry for %d scooters",
 		len(latestTelemetry),
 	)
-	// ---------------- HTTP ROUTES ----------------
 
-	mux := http.NewServeMux()
+	modelReadings, err := loadModelHistory(
+		recoveryCtx,
+		influxHTTPClient,
+		influxBaseURL,
+		influxDatabase,
+		influxToken,
+	)
+	if err != nil {
+		cancelRecovery()
+		log.Fatalf("model history recovery failed: %v", err)
+	}
 
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
+	maintenanceAlertHistory, err := loadMaintenanceAlertHistory(
+		recoveryCtx,
+		influxHTTPClient,
+		influxEndpoint,
+		influxToken,
+	)
+	cancelRecovery()
+	if err != nil {
+		log.Fatalf("maintenance alert recovery failed: %v", err)
+	}
 
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
+	modelHistory.Restore(modelReadings)
+	log.Printf("restored model history for %d readings", len(modelReadings))
 
-	mux.Handle(
-		"/api/scooters",
-		withCORS(
-			hub.allowedOrigins,
-			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					w.Header().Set("Allow", "GET, OPTIONS")
-					http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-					return
-				}
-
-				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(hub.Snapshot()); err != nil {
-					log.Printf("encode scooter snapshot: %v", err)
-				}
-			}),
-		),
+	maintenanceAlertPersister := NewMaintenanceAlertPersister(
+		NewInfluxMaintenanceAlertWriter(influxHTTPClient, influxEndpoint, influxToken),
+	)
+	maintenanceAlertEngine, err := NewMaintenanceAlertEngine(
+		maintenanceAlertConfig,
+		maintenanceAlertPersister,
+		modelHistory,
+	)
+	if err != nil {
+		log.Fatalf("initialize XModel maintenance alert engine: %v", err)
+	}
+	if err := maintenanceAlertEngine.Restore(maintenanceAlertHistory); err != nil {
+		log.Fatalf("restore XModel maintenance alert state: %v", err)
+	}
+	log.Printf(
+		"restored XModel maintenance alerts: transitions=%d vehicles=%d",
+		len(maintenanceAlertHistory),
+		maintenanceAlertEngine.VehicleCount(),
 	)
 
-	mux.HandleFunc("/ws", hub.ServeWS)
+	maintenanceAlertCtx, cancelMaintenanceAlerts := context.WithCancel(context.Background())
+	defer cancelMaintenanceAlerts()
+
+	predictionPersister := NewPredictionPersister(
+		NewInfluxPredictionWriter(influxHTTPClient, influxEndpoint, influxToken),
+	)
+	inferenceScheduler, err := NewInferenceScheduler(
+		inferenceConfig,
+		modelHistory,
+		func(result PredictionResult) {
+			predictionWritten, alertWritten, slowPredictionClients, slowAlertClients, predictionErr, alertErr :=
+				persistPredictionAndMaintenanceAlert(
+					maintenanceAlertCtx,
+					predictionPersister,
+					maintenanceAlertEngine,
+					hub,
+					result,
+				)
+			if predictionErr != nil {
+				metrics := predictionPersister.Metrics()
+				log.Printf(
+					"xmodel prediction persistence failed scooter_id=%s model_timestamp=%s failures=%d error=%v",
+					result.ScooterID,
+					result.ModelTimestamp.Format(time.RFC3339Nano),
+					metrics.Failed,
+					predictionErr,
+				)
+				return
+			}
+			if predictionWritten {
+				log.Printf(
+					"xmodel prediction persisted scooter_id=%s model_timestamp=%s inference_completed_at=%s",
+					result.ScooterID,
+					result.ModelTimestamp.Format(time.RFC3339Nano),
+					result.InferenceCompletedAt.Format(time.RFC3339Nano),
+				)
+			} else {
+				log.Printf(
+					"xmodel prediction duplicate skipped scooter_id=%s model_timestamp=%s",
+					result.ScooterID,
+					result.ModelTimestamp.Format(time.RFC3339Nano),
+				)
+			}
+			if slowPredictionClients > 0 {
+				log.Printf(
+					"xmodel prediction broadcast disconnected slow clients=%d scooter_id=%s",
+					slowPredictionClients,
+					result.ScooterID,
+				)
+			}
+			if alertErr != nil {
+				metrics := maintenanceAlertPersister.Metrics()
+				log.Printf(
+					"xmodel maintenance alert persistence failed vehicle_id=%s model_timestamp=%s failures=%d error=%v",
+					result.VehicleID,
+					result.ModelTimestamp.Format(time.RFC3339Nano),
+					metrics.Failed,
+					alertErr,
+				)
+				return
+			}
+			if alertWritten {
+				log.Printf(
+					"xmodel maintenance alert transition persisted vehicle_id=%s model_timestamp=%s",
+					result.VehicleID,
+					result.ModelTimestamp.Format(time.RFC3339Nano),
+				)
+			}
+			if slowAlertClients > 0 {
+				log.Printf(
+					"xmodel maintenance alert broadcast disconnected slow clients=%d vehicle_id=%s",
+					slowAlertClients,
+					result.VehicleID,
+				)
+			}
+		},
+	)
+	if err != nil {
+		log.Fatalf("initialize XModel inference scheduler: %v", err)
+	}
+	if err := inferenceScheduler.Start(); err != nil {
+		log.Fatalf("start XModel inference scheduler: %v", err)
+	}
+	if inferenceConfig.Enabled {
+		log.Printf(
+			"XModel inference enabled endpoint=%s workers=%d queue_capacity=%d",
+			safeURLForLog(inferenceConfig.Endpoint),
+			inferenceConfig.Workers,
+			inferenceConfig.QueueCapacity,
+		)
+	} else {
+		log.Printf("XModel inference disabled by configuration")
+	}
+
+	// ---------------- HTTP ROUTES ----------------
 
 	// ---------------- HTTP SERVER ----------------
 
 	server := &http.Server{
 		Addr:              httpAddr,
-		Handler:           mux,
+		Handler:           newHTTPHandler(hub, authConfig),
+		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    1 << 20,
+		WriteTimeout:      15 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	serverErr := make(chan error, 1)
@@ -1264,17 +1988,18 @@ func main() {
 			return
 		}
 
-		select {
-		case telemetryQueue <- queuedTelemetry{
-			telemetry:  t,
-			message:    msg,
-			enqueuedAt: time.Now(),
-		}:
-			// The batch worker owns persistence, broadcast, and ACK.
-		case <-intakeCtx.Done():
+		if !enqueueTelemetry(
+			intakeCtx,
+			telemetryQueue,
+			modelHistory,
+			inferenceScheduler,
+			t,
+			msg,
+		) {
 			// Leave unacknowledged for broker redelivery.
 			return
 		}
+		// The batch worker owns persistence, broadcast, and ACK.
 	}
 
 	// ---------------- MQTT CLIENT ----------------
@@ -1314,6 +2039,13 @@ func main() {
 			// Re-subscribe after every successful connection/reconnection.
 			go subscribe(c)
 		})
+	if mqttConfig.Username != "" {
+		options.SetUsername(mqttConfig.Username)
+		options.SetPassword(mqttConfig.Password)
+	}
+	if mqttConfig.TLS != nil {
+		options.SetTLSConfig(mqttConfig.TLS)
+	}
 
 	client := mqtt.NewClient(options)
 
@@ -1334,7 +2066,7 @@ func main() {
 		log.Fatalf("timed out waiting for initial MQTT subscription")
 	}
 
-	log.Printf("MQTT connected to %s", mqttBroker)
+	log.Printf("MQTT connected to %s", safeURLForLog(mqttBroker))
 
 	// ---------------- GRACEFUL SHUTDOWN ----------------
 
@@ -1363,6 +2095,10 @@ func main() {
 	acceptingMessages = false
 	handlerMu.Unlock()
 	stopIntake()
+	cancelMaintenanceAlerts()
+	if err := inferenceScheduler.Stop(shutdownCtx); err != nil {
+		log.Printf("XModel inference shutdown: %v", err)
+	}
 
 	log.Println("disconnecting MQTT client")
 	client.Disconnect(1000)

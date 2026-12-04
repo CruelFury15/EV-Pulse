@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -9,13 +9,20 @@ import {
   Wrench,
 } from "lucide-react";
 import Sparkline from "./components/Sparkline.jsx";
+import {
+  maintenanceAlertAvailability,
+  parseWebSocketMessage,
+  predictionAvailability,
+  upsertMaintenanceAlert,
+  upsertPrediction,
+} from "./prediction-state.mjs";
 
 // --------------------------------------------------
 // API CONFIGURATION
 // --------------------------------------------------
 
 const API_BASE = (
-  import.meta.env.VITE_INGESTION_API || "http://localhost:8080"
+  import.meta.env.VITE_INGESTION_API || "http://127.0.0.1:8080"
 ).replace(/\/+$/, "");
 
 function createWebSocketURL() {
@@ -179,8 +186,12 @@ function getReconnectDelay(attempt) {
 
 export default function App() {
   const [scooters, setScooters] = useState([]);
+  const [predictions, setPredictions] = useState({});
+  const [maintenanceAlerts, setMaintenanceAlerts] = useState({});
+  const [connectionGeneration, setConnectionGeneration] = useState(0);
   const [events, setEvents] = useState([]);
   const [currentTime, setCurrentTime] = useState(Date.now());
+  const connectionGenerationRef = useRef(0);
 
   const [connected, setConnected] = useState(false);
   const [wsError, setWsError] = useState("");
@@ -229,31 +240,56 @@ export default function App() {
       }
     }
 
-    function handleTelemetryMessage(event) {
+    function handleTelemetryPayload(item) {
+      if (
+        !item ||
+        typeof item.scooter_id !== "string" ||
+        !item.scooter_id ||
+        !item.timestamp
+      ) {
+        throw new Error("Invalid telemetry message structure.");
+      }
+
+      setScooters((current) => upsertTelemetry(current, item));
+
+      if (item.status !== "nominal") {
+        setEvents((current) => [
+          {
+            ...item,
+            received_at: new Date().toLocaleTimeString(),
+          },
+          ...current,
+        ].slice(0, 12));
+      }
+    }
+
+    function handleWebSocketMessage(event) {
       try {
-        const item = JSON.parse(event.data);
-        if (
-          !item ||
-          typeof item.scooter_id !== "string" ||
-          !item.scooter_id ||
-          !item.timestamp
-        ) {
-          throw new Error("Invalid telemetry message structure.");
+        const message = parseWebSocketMessage(event.data);
+        if (message.kind === "prediction") {
+          setPredictions((current) =>
+            upsertPrediction(
+              current,
+              message.prediction,
+              connectionGenerationRef.current
+            )
+          );
+          return;
+        }
+        if (message.kind === "maintenance-alert") {
+          setMaintenanceAlerts((current) =>
+            upsertMaintenanceAlert(
+              current,
+              message.alert,
+              connectionGenerationRef.current
+            )
+          );
+          return;
         }
 
-        setScooters((current) => upsertTelemetry(current, item));
-
-        if (item.status !== "nominal") {
-          setEvents((current) => [
-            {
-              ...item,
-              received_at: new Date().toLocaleTimeString(),
-            },
-            ...current,
-          ].slice(0, 12));
-        }
+        handleTelemetryPayload(message.telemetry);
       } catch (error) {
-        console.error("Failed to process WebSocket telemetry message:", error);
+        console.error("Failed to process WebSocket message:", error);
       }
     }
 
@@ -284,6 +320,8 @@ export default function App() {
             return;
           }
 
+          connectionGenerationRef.current += 1;
+          setConnectionGeneration(connectionGenerationRef.current);
           setConnected(true);
           setWsError("");
           console.info("WebSocket connected:", WS_URL);
@@ -301,7 +339,7 @@ export default function App() {
         };
 
         socket.onmessage = (event) => {
-          if (!disposed) handleTelemetryMessage(event);
+          if (!disposed) handleWebSocketMessage(event);
         };
 
         socket.onerror = (error) => {
@@ -364,6 +402,18 @@ export default function App() {
       nominal: scooters.length - urgent - warning,
     };
   }, [scooters]);
+
+  const predictionVehicleIds = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...scooters.map((scooter) => scooter.scooter_id).filter(Boolean),
+          ...Object.keys(predictions),
+          ...Object.keys(maintenanceAlerts),
+        ]),
+      ].sort(),
+    [scooters, predictions, maintenanceAlerts]
+  );
 
   return (
     <main className="shell">
@@ -528,6 +578,20 @@ export default function App() {
           )}
         </aside>
       </section>
+
+      <PredictionPanel
+        vehicleIds={predictionVehicleIds}
+        predictions={predictions}
+        connected={connected}
+        now={currentTime}
+        connectionGeneration={connectionGeneration}
+      />
+      <MaintenanceAlertPanel
+        vehicleIds={predictionVehicleIds}
+        alerts={maintenanceAlerts}
+        connected={connected}
+        connectionGeneration={connectionGeneration}
+      />
     </main>
   );
 }
@@ -552,5 +616,243 @@ function Reading({ label, value }) {
       <span>{label}</span>
       <strong>{value}</strong>
     </div>
+  );
+}
+
+function PredictionPanel({
+  vehicleIds,
+  predictions,
+  connected,
+  now,
+  connectionGeneration,
+}) {
+  const statusLabels = {
+    available: "Prediction available",
+    stale: "Prediction stale",
+    none: "No prediction available",
+    unavailable: "Prediction unavailable due to connection loss",
+  };
+
+  return (
+    <section className="prediction-panel" aria-labelledby="prediction-heading">
+      <div className="prediction-panel-heading">
+        <div>
+          <p className="eyebrow">XModel</p>
+          <h2 id="prediction-heading">Remaining useful life predictions</h2>
+        </div>
+        <small>Age is measured from actual inference completion time.</small>
+      </div>
+
+      <div className="prediction-grid">
+        {vehicleIds.length ? (
+          vehicleIds.map((vehicleId) => {
+            const prediction = predictions[vehicleId];
+            const availability = predictionAvailability(
+              prediction,
+              connected,
+              now,
+              connectionGeneration
+            );
+
+            return (
+              <article
+                className={`prediction-card prediction-${availability}`}
+                key={vehicleId}
+              >
+                <div className="prediction-card-heading">
+                  <h3>{vehicleId}</h3>
+                  <span className={`prediction-state state-${availability}`}>
+                    {statusLabels[availability]}
+                  </span>
+                </div>
+
+                {!prediction ? (
+                  <p className="prediction-message">
+                    {connected
+                      ? "No prediction has been received for this vehicle."
+                      : "The prediction stream is unavailable while disconnected."}
+                  </p>
+                ) : (
+                  <>
+                    <p className="prediction-message">
+                      {availability === "available"
+                        ? "Latest received prediction."
+                        : "Last received values; not confirmed current."}
+                    </p>
+                    <div className="prediction-readings">
+                      <Reading
+                        label="Predicted RUL"
+                        value={`${prediction.rul_predicted_hours.toFixed(1)} h`}
+                      />
+                      <Reading
+                        label="Failure probability"
+                        value={`${(prediction.failure_probability * 100).toFixed(1)}%`}
+                      />
+                      <Reading
+                        label="Critical status"
+                        value={prediction.is_critical ? "Critical" : "Not critical"}
+                      />
+                      <Reading
+                        label="Model timestamp"
+                        value={new Date(
+                          prediction.model_timestamp
+                        ).toLocaleString()}
+                      />
+                      <Reading
+                        label="Inference completed"
+                        value={new Date(
+                          prediction.inference_completed_at
+                        ).toLocaleString()}
+                      />
+                      <Reading
+                        label="Prediction age"
+                        value={formatTimeAgo(
+                          prediction.inference_completed_at,
+                          now
+                        )}
+                      />
+                    </div>
+                    {availability === "unavailable" && (
+                      <p className="prediction-warning">
+                        {connected
+                          ? "No prediction has arrived during the current connection."
+                          : "New predictions are unavailable until the connection returns."}
+                      </p>
+                    )}
+                  </>
+                )}
+              </article>
+            );
+          })
+        ) : (
+          <div className="empty compact">
+            Waiting for vehicle telemetry or predictions.
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function MaintenanceAlertPanel({
+  vehicleIds,
+  alerts,
+  connected,
+  connectionGeneration,
+}) {
+  const stateLabels = {
+    NORMAL: "NORMAL - no active concern",
+    WARNING: "WARNING - active",
+    CRITICAL: "CRITICAL - active",
+    RECOVERED: "RECOVERED",
+  };
+
+  return (
+    <section
+      className="maintenance-alert-panel"
+      aria-labelledby="maintenance-alert-heading"
+    >
+      <div className="prediction-panel-heading">
+        <div>
+          <p className="eyebrow">Maintenance</p>
+          <h2 id="maintenance-alert-heading">Model alert state</h2>
+        </div>
+        <small>
+          Alert state is separate from prediction freshness and is never cleared
+          by a stale prediction.
+        </small>
+      </div>
+
+      <div className="prediction-grid">
+        {vehicleIds.length ? (
+          vehicleIds.map((vehicleId) => {
+            const alert = alerts[vehicleId];
+            const availability = maintenanceAlertAvailability(
+              alert,
+              connected,
+              connectionGeneration
+            );
+
+            if (!alert) {
+              return (
+                <article
+                  className="maintenance-alert-card alert-state-none"
+                  key={vehicleId}
+                >
+                  <div className="prediction-card-heading">
+                    <h3>{vehicleId}</h3>
+                    <span className="maintenance-alert-state" role="status">
+                      No alert state available
+                    </span>
+                  </div>
+                  <p className="prediction-message">
+                    {connected
+                      ? "No maintenance-alert transition has been received."
+                      : "The alert stream is unavailable while disconnected."}
+                  </p>
+                </article>
+              );
+            }
+
+            const stateLabel = stateLabels[alert.current_state];
+            const availabilityLabel =
+              availability === "current"
+                ? stateLabel
+                : availability === "stale"
+                  ? `Not refreshed after reconnect - last known ${stateLabel}`
+                  : `Connection lost - last known ${stateLabel}`;
+
+            return (
+              <article
+                className={`maintenance-alert-card alert-state-${alert.current_state.toLowerCase()} alert-${availability}`}
+                key={vehicleId}
+              >
+                <div className="prediction-card-heading">
+                  <h3>{vehicleId}</h3>
+                  <span className="maintenance-alert-state" role="status">
+                    {availabilityLabel}
+                  </span>
+                </div>
+                {availability !== "current" && (
+                  <p className="prediction-warning" role="status">
+                    This is the last persisted alert event received by this
+                    dashboard. A backend alert-state snapshot is not available.
+                  </p>
+                )}
+                <div className="prediction-readings">
+                  <Reading label="Alert ID" value={alert.alert_id} />
+                  <Reading
+                    label="Failure probability"
+                    value={`${(alert.failure_probability * 100).toFixed(1)}%`}
+                  />
+                  <Reading
+                    label="Predicted RUL"
+                    value={`${alert.rul_predicted_hours.toFixed(1)} h`}
+                  />
+                  <Reading
+                    label="Conservative RUL"
+                    value={`${alert.rul_conservative_hours.toFixed(1)} h`}
+                  />
+                  <Reading
+                    label="Model timestamp"
+                    value={new Date(alert.model_timestamp).toLocaleString()}
+                  />
+                  <Reading
+                    label="Transition timestamp"
+                    value={new Date(
+                      alert.transition_timestamp
+                    ).toLocaleString()}
+                  />
+                </div>
+              </article>
+            );
+          })
+        ) : (
+          <div className="empty compact">
+            Waiting for vehicle telemetry or maintenance-alert events.
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

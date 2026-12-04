@@ -2,6 +2,12 @@
 .env
 .env.*
 !.env.example
+.secrets/
+.certs/
+*.key
+*.pem
+*.p12
+*.pfx
 
 # ── Python ────────────────────────────────────────────────────
 .venv/

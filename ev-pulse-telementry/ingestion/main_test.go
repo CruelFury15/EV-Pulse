@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"github.com/gorilla/websocket"
 	"io"
 	"math"
 	"net/http"
@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func newTestWSServer(t *testing.T, hub *Hub) *httptest.Server {
@@ -54,9 +56,9 @@ func TestWithCORS(t *testing.T) {
 			name:            "does not allow other origins",
 			method:          http.MethodGet,
 			origin:          "http://localhost:3000",
-			wantStatus:      http.StatusOK,
+			wantStatus:      http.StatusForbidden,
 			wantAllowOrigin: "",
-			wantNextCalled:  true,
+			wantNextCalled:  false,
 		},
 	}
 
@@ -88,6 +90,9 @@ func TestWithCORS(t *testing.T) {
 
 			if got := recorder.Header().Get("Access-Control-Allow-Origin"); got != tt.wantAllowOrigin {
 				t.Errorf("Access-Control-Allow-Origin = %q, want %q", got, tt.wantAllowOrigin)
+			}
+			if got := recorder.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+				t.Errorf("Access-Control-Allow-Credentials = %q, want empty", got)
 			}
 
 			if nextCalled != tt.wantNextCalled {
@@ -181,6 +186,19 @@ func TestStatusFor(t *testing.T) {
 		})
 	}
 }
+
+func float64Pointer(value float64) *float64 {
+	return &value
+}
+
+func timePointer(value time.Time) *time.Time {
+	return &value
+}
+
+func stringPointer(value string) *string {
+	return &value
+}
+
 func TestEscapeTag(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -240,6 +258,29 @@ func TestLineProtocol(t *testing.T) {
 			},
 			want: "scooter_telemetry,scooter_id=scooter\\ 1\\,zone\\=west,status=warning battery_temp_c=40.000000,battery_voltage=50.000000,motor_rpm=1000.000000,odometer_km=500.000000 1000000002",
 		},
+		{
+			name: "includes XModel fields and preserves actual event time",
+			telemetry: Telemetry{
+				ScooterID:          "scooter01",
+				Status:             "nominal",
+				BatteryTempC:       35,
+				BatteryVoltage:     50,
+				MotorRPM:           1000,
+				OdometerKM:         500,
+				MotorTemperature:   float64Pointer(40.5),
+				BatteryTemperature: float64Pointer(35),
+				MotorVibration:     float64Pointer(0.25),
+				SoH:                float64Pointer(0.9),
+				PowerConsumption:   float64Pointer(100.25),
+				LoadWeight:         float64Pointer(1000),
+				MotorTorque:        float64Pointer(200.5),
+				BrakePadWear:       float64Pointer(0.75),
+				ModelTimestamp:     timePointer(time.Date(2040, 1, 2, 3, 4, 5, 123456789, time.UTC)),
+				DataSource:         stringPointer(`sim "fleet"\route`),
+				Timestamp:          timestamp,
+			},
+			want: `scooter_telemetry,scooter_id=scooter01,status=nominal battery_temp_c=35.000000,battery_voltage=50.000000,motor_rpm=1000.000000,odometer_km=500.000000,Motor_Temperature=40.5,Battery_Temperature=35,Motor_Vibration=0.25,SoH=0.9,Power_Consumption=100.25,Load_Weight=1000,Motor_Torque=200.5,Brake_Pad_Wear=0.75,model_timestamp="2040-01-02T03:04:05.123456789Z",data_source="sim \"fleet\"\\route" 1000000002`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -254,6 +295,36 @@ func TestLineProtocol(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestLineProtocolOmitsAbsentXModelFields(t *testing.T) {
+	telemetry := Telemetry{
+		ScooterID:      "scooter01",
+		Status:         "nominal",
+		BatteryTempC:   35,
+		BatteryVoltage: 50,
+		MotorRPM:       1000,
+		OdometerKM:     500,
+		Timestamp:      time.Unix(1, 2).UTC(),
+	}
+
+	line := lineProtocol(telemetry)
+	for _, field := range []string{
+		"Motor_Temperature=",
+		"Battery_Temperature=",
+		"Motor_Vibration=",
+		"SoH=",
+		"Power_Consumption=",
+		"Load_Weight=",
+		"Motor_Torque=",
+		"Brake_Pad_Wear=",
+		"model_timestamp=",
+		"data_source=",
+	} {
+		if strings.Contains(line, field) {
+			t.Errorf("lineProtocol() unexpectedly contains %q: %s", field, line)
+		}
 	}
 }
 
@@ -353,15 +424,92 @@ func TestParseTelemetry(t *testing.T) {
 	}
 }
 
-func TestValidateTelemetry(t *testing.T) {
-	valid := Telemetry{
-		ScooterID:      "SC-001",
-		Timestamp:      time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC),
-		BatteryTempC:   30,
-		BatteryVoltage: 50,
-		MotorRPM:       1000,
-		OdometerKM:     100,
+func TestParseTelemetryLeavesXModelFieldsNilWhenAbsent(t *testing.T) {
+	payload := []byte(`{
+		"scooter_id": "SC-001",
+		"timestamp": "2026-11-09T10:00:00Z",
+		"battery_temp_c": 30,
+		"battery_voltage": 50,
+		"motor_rpm": 1000,
+		"odometer_km": 100
+	}`)
+
+	telemetry, err := parseTelemetry(payload, defaultHealthThresholds())
+	if err != nil {
+		t.Fatalf("parseTelemetry() error = %v", err)
 	}
+
+	if telemetry.MotorTemperature != nil ||
+		telemetry.BatteryTemperature != nil ||
+		telemetry.MotorVibration != nil ||
+		telemetry.SoH != nil ||
+		telemetry.PowerConsumption != nil ||
+		telemetry.LoadWeight != nil ||
+		telemetry.MotorTorque != nil ||
+		telemetry.BrakePadWear != nil ||
+		telemetry.ModelTimestamp != nil ||
+		telemetry.DataSource != nil {
+		t.Fatalf("optional XModel fields should remain nil: %+v", telemetry)
+	}
+}
+
+func TestParseTelemetryCompleteXModelMessage(t *testing.T) {
+	payload := []byte(`{
+		"scooter_id": "SC-001",
+		"timestamp": "2026-11-09T10:00:00Z",
+		"battery_temp_c": 30,
+		"battery_voltage": 50,
+		"motor_rpm": 1000,
+		"odometer_km": 100,
+		"Motor_Temperature": 40.5,
+		"Battery_Temperature": 35.25,
+		"Motor_Vibration": 0.25,
+		"SoH": 0.9,
+		"Power_Consumption": 100.25,
+		"Load_Weight": 1000,
+		"Motor_Torque": 200.5,
+		"Brake_Pad_Wear": 0.75,
+		"model_timestamp": "2040-01-02T03:04:05.123456789Z",
+		"data_source": "simulated"
+	}`)
+
+	telemetry, err := parseTelemetry(payload, defaultHealthThresholds())
+	if err != nil {
+		t.Fatalf("parseTelemetry() error = %v", err)
+	}
+
+	measurements := []struct {
+		name  string
+		value *float64
+		want  float64
+	}{
+		{"Motor_Temperature", telemetry.MotorTemperature, 40.5},
+		{"Battery_Temperature", telemetry.BatteryTemperature, 35.25},
+		{"Motor_Vibration", telemetry.MotorVibration, 0.25},
+		{"SoH", telemetry.SoH, 0.9},
+		{"Power_Consumption", telemetry.PowerConsumption, 100.25},
+		{"Load_Weight", telemetry.LoadWeight, 1000},
+		{"Motor_Torque", telemetry.MotorTorque, 200.5},
+		{"Brake_Pad_Wear", telemetry.BrakePadWear, 0.75},
+	}
+	for _, measurement := range measurements {
+		if measurement.value == nil || *measurement.value != measurement.want {
+			t.Errorf("%s = %v, want %v", measurement.name, measurement.value, measurement.want)
+		}
+	}
+
+	wantModelTimestamp := time.Date(2040, 1, 2, 3, 4, 5, 123456789, time.UTC)
+	if telemetry.ModelTimestamp == nil ||
+		!telemetry.ModelTimestamp.Equal(wantModelTimestamp) {
+		t.Errorf("model_timestamp = %v, want %v", telemetry.ModelTimestamp, wantModelTimestamp)
+	}
+	if telemetry.DataSource == nil || *telemetry.DataSource != "simulated" {
+		t.Errorf("data_source = %v, want simulated", telemetry.DataSource)
+	}
+}
+
+func TestValidateTelemetry(t *testing.T) {
+	valid := validTelemetry()
 
 	tests := []struct {
 		name    string
@@ -395,6 +543,90 @@ func TestValidateTelemetry(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateXModelMeasurements(t *testing.T) {
+	tests := []struct {
+		name string
+		min  float64
+		max  float64
+		set  func(*Telemetry, *float64)
+	}{
+		{"Motor_Temperature", 33.86, 82.30, func(t *Telemetry, v *float64) { t.MotorTemperature = v }},
+		{"Battery_Temperature", 26.70, 48.99, func(t *Telemetry, v *float64) { t.BatteryTemperature = v }},
+		{"Motor_Vibration", 0.00, 1.7999, func(t *Telemetry, v *float64) { t.MotorVibration = v }},
+		{"SoH", 0.6806, 1.00, func(t *Telemetry, v *float64) { t.SoH = v }},
+		{"Power_Consumption", 63.65, 241.92, func(t *Telemetry, v *float64) { t.PowerConsumption = v }},
+		{"Load_Weight", 500, 1499, func(t *Telemetry, v *float64) { t.LoadWeight = v }},
+		{"Motor_Torque", 77.19, 334.98, func(t *Telemetry, v *float64) { t.MotorTorque = v }},
+		{"Brake_Pad_Wear", 0.5213, 0.9776, func(t *Telemetry, v *float64) { t.BrakePadWear = v }},
+	}
+
+	for _, measurement := range tests {
+		t.Run(measurement.name, func(t *testing.T) {
+			for _, value := range []float64{measurement.min, measurement.max} {
+				telemetry := validTelemetry()
+				measurement.set(&telemetry, float64Pointer(value))
+				if err := validateTelemetry(telemetry); err != nil {
+					t.Errorf("validateTelemetry(%s=%v) error = %v", measurement.name, value, err)
+				}
+			}
+
+			invalidValues := []struct {
+				name  string
+				value float64
+			}{
+				{"below minimum", measurement.min - 0.01},
+				{"above maximum", measurement.max + 0.01},
+				{"NaN", math.NaN()},
+				{"positive infinity", math.Inf(1)},
+				{"negative infinity", math.Inf(-1)},
+			}
+			for _, invalid := range invalidValues {
+				t.Run(invalid.name, func(t *testing.T) {
+					telemetry := validTelemetry()
+					measurement.set(&telemetry, float64Pointer(invalid.value))
+					if err := validateTelemetry(telemetry); err == nil {
+						t.Errorf("validateTelemetry(%s=%v) expected an error", measurement.name, invalid.value)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestValidateModelTimestamp(t *testing.T) {
+	tests := []struct {
+		name      string
+		timestamp *time.Time
+		wantErr   bool
+	}{
+		{"omitted", nil, false},
+		{"valid future virtual timestamp", timePointer(time.Date(2040, 1, 2, 3, 4, 5, 0, time.UTC)), false},
+		{"zero timestamp", timePointer(time.Time{}), true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			telemetry := validTelemetry()
+			telemetry.ModelTimestamp = tt.timestamp
+			if err := validateTelemetry(telemetry); (err != nil) != tt.wantErr {
+				t.Errorf("validateTelemetry() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func validTelemetry() Telemetry {
+	return Telemetry{
+		ScooterID:      "SC-001",
+		Timestamp:      time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC),
+		BatteryTempC:   30,
+		BatteryVoltage: 50,
+		MotorRPM:       1000,
+		OdometerKM:     100,
+	}
+}
+
 func TestWritePoint(t *testing.T) {
 	telemetry := Telemetry{
 		ScooterID:      "SCOOTER-001",
@@ -780,13 +1012,23 @@ func TestServeWSLiveBroadcast(t *testing.T) {
 	}
 
 	expected := Telemetry{
-		ScooterID:      "SCOOTER-002",
-		Timestamp:      time.Now().UTC(),
-		BatteryTempC:   38.5,
-		BatteryVoltage: 47.8,
-		MotorRPM:       1400,
-		OdometerKM:     200.5,
-		Status:         "nominal",
+		ScooterID:          "SCOOTER-002",
+		Timestamp:          time.Now().UTC(),
+		BatteryTempC:       38.5,
+		BatteryVoltage:     47.8,
+		MotorRPM:           1400,
+		OdometerKM:         200.5,
+		MotorTemperature:   float64Pointer(42),
+		BatteryTemperature: float64Pointer(34),
+		MotorVibration:     float64Pointer(0.3),
+		SoH:                float64Pointer(0.9),
+		PowerConsumption:   float64Pointer(100),
+		LoadWeight:         float64Pointer(1000),
+		MotorTorque:        float64Pointer(200),
+		BrakePadWear:       float64Pointer(0.8),
+		ModelTimestamp:     timePointer(time.Date(2040, 1, 2, 3, 4, 5, 0, time.UTC)),
+		DataSource:         stringPointer("simulated"),
+		Status:             "nominal",
 	}
 
 	// Simulate new telemetry arriving from the MQTT handler.
@@ -816,7 +1058,134 @@ func TestServeWSLiveBroadcast(t *testing.T) {
 		t.Errorf("voltage = %.2f, want %.2f",
 			received.BatteryVoltage, expected.BatteryVoltage)
 	}
+
+	xmodelFields := []struct {
+		name string
+		got  *float64
+		want *float64
+	}{
+		{"Motor_Temperature", received.MotorTemperature, expected.MotorTemperature},
+		{"Battery_Temperature", received.BatteryTemperature, expected.BatteryTemperature},
+		{"Motor_Vibration", received.MotorVibration, expected.MotorVibration},
+		{"SoH", received.SoH, expected.SoH},
+		{"Power_Consumption", received.PowerConsumption, expected.PowerConsumption},
+		{"Load_Weight", received.LoadWeight, expected.LoadWeight},
+		{"Motor_Torque", received.MotorTorque, expected.MotorTorque},
+		{"Brake_Pad_Wear", received.BrakePadWear, expected.BrakePadWear},
+	}
+	for _, field := range xmodelFields {
+		if field.got == nil || *field.got != *field.want {
+			t.Errorf("%s = %v, want %v", field.name, field.got, *field.want)
+		}
+	}
+	if received.ModelTimestamp == nil ||
+		!received.ModelTimestamp.Equal(*expected.ModelTimestamp) {
+		t.Errorf("model_timestamp = %v, want %v", received.ModelTimestamp, expected.ModelTimestamp)
+	}
+	if received.DataSource == nil || *received.DataSource != *expected.DataSource {
+		t.Errorf("data_source = %v, want %v", received.DataSource, expected.DataSource)
+	}
 }
+
+func TestServeWSPredictionEvent(t *testing.T) {
+	hub := NewHub()
+	server := newTestWSServer(t, hub)
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	header := http.Header{}
+	header.Set("Origin", server.URL)
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, header)
+	if err != nil {
+		t.Fatalf("WebSocket connection failed: %v", err)
+	}
+	defer conn.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		hub.mu.RLock()
+		connected := len(hub.clients) == 1
+		hub.mu.RUnlock()
+		if connected {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("WebSocket client was not registered in Hub")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	result := validPredictionResult()
+	event := newPredictionEvent(result)
+	if disconnected := hub.BroadcastPrediction(event); disconnected != 0 {
+		t.Fatalf("disconnected clients = %d, want 0", disconnected)
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatalf("failed to set read deadline: %v", err)
+	}
+	var received PredictionEvent
+	if err := conn.ReadJSON(&received); err != nil {
+		t.Fatalf("failed to receive prediction event: %v", err)
+	}
+	if received.EventType != "xmodel.prediction" ||
+		received.SchemaVersion != 1 ||
+		received.VehicleID != result.VehicleID ||
+		received.RULPredictedHours != result.RULPredictedHours ||
+		received.RULConservativeHours != result.RULConservativeHours ||
+		received.FailureProbability != result.FailureProbability ||
+		received.IsCritical != result.IsCritical ||
+		received.ThresholdsUsed != result.ThresholdsUsed ||
+		!received.ModelTimestamp.Equal(result.ModelTimestamp) ||
+		!received.InferenceCompletedAt.Equal(result.InferenceCompletedAt) {
+		t.Fatalf("WebSocket prediction event does not match expected payload: %+v", received)
+	}
+	if received.ModelTimestamp.Equal(received.InferenceCompletedAt) {
+		t.Fatal("model and operational timestamps should remain distinct")
+	}
+	if got := len(hub.Snapshot()); got != 0 {
+		t.Fatalf("prediction event changed telemetry snapshot; got %d items", got)
+	}
+}
+
+func TestHubConcurrentPredictionBroadcasts(t *testing.T) {
+	const broadcastCount = 128
+	hub := NewHub()
+	client := &Client{
+		send:           make(chan Telemetry, broadcastCount),
+		predictionSend: make(chan PredictionEvent, broadcastCount),
+		done:           make(chan struct{}),
+	}
+	hub.mu.Lock()
+	hub.clients[client] = struct{}{}
+	hub.mu.Unlock()
+
+	start := make(chan struct{})
+	var wait sync.WaitGroup
+	for i := 0; i < broadcastCount; i++ {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			<-start
+			hub.BroadcastPrediction(PredictionEvent{
+				EventType:     PredictionEventType,
+				SchemaVersion: PredictionEventSchemaVersion,
+			})
+		}()
+	}
+	close(start)
+	wait.Wait()
+
+	if got := len(client.predictionSend); got != broadcastCount {
+		t.Fatalf("queued prediction events = %d, want %d", got, broadcastCount)
+	}
+	hub.mu.RLock()
+	_, stillConnected := hub.clients[client]
+	hub.mu.RUnlock()
+	if !stillConnected {
+		t.Fatal("client was removed despite having sufficient queue capacity")
+	}
+}
+
 func TestServeWSConcurrentSnapshotAndBroadcast(t *testing.T) {
 	for iteration := 0; iteration < 100; iteration++ {
 		hub := NewHub()
@@ -1321,6 +1690,413 @@ func TestHubRestoreMultipleScooters(t *testing.T) {
 		if !found {
 			t.Errorf("missing restored scooter %s", expected.ScooterID)
 		}
+	}
+}
+
+func modelHistoryReading(
+	scooterID string,
+	modelTimestamp time.Time,
+	eventTimestamp time.Time,
+) Telemetry {
+	motorTemperature := 40.0
+	batteryTemperature := 35.0
+	motorVibration := 0.2
+	soh := 0.9
+	powerConsumption := 100.0
+	loadWeight := 1000.0
+	motorTorque := 150.0
+	brakePadWear := 0.8
+
+	return Telemetry{
+		ScooterID:          scooterID,
+		Timestamp:          eventTimestamp,
+		MotorTemperature:   &motorTemperature,
+		BatteryTemperature: &batteryTemperature,
+		MotorVibration:     &motorVibration,
+		SoH:                &soh,
+		PowerConsumption:   &powerConsumption,
+		LoadWeight:         &loadWeight,
+		MotorTorque:        &motorTorque,
+		BrakePadWear:       &brakePadWear,
+		ModelTimestamp:     &modelTimestamp,
+	}
+}
+
+func TestModelHistoryManagerMaintainsIndependentScooters(t *testing.T) {
+	history := NewModelHistoryManager()
+	modelTimestamp := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+
+	if !history.Add(modelHistoryReading("SC-001", modelTimestamp, modelTimestamp)) {
+		t.Fatal("expected first scooter reading to be accepted")
+	}
+	if !history.Add(modelHistoryReading("SC-002", modelTimestamp, modelTimestamp)) {
+		t.Fatal("expected second scooter reading to be accepted")
+	}
+
+	if got := len(history.Readings("SC-001")); got != 1 {
+		t.Errorf("SC-001 history length = %d, want 1", got)
+	}
+	if got := len(history.Readings("SC-002")); got != 1 {
+		t.Errorf("SC-002 history length = %d, want 1", got)
+	}
+}
+
+func TestModelHistoryManagerDeduplicatesByModelTimestamp(t *testing.T) {
+	history := NewModelHistoryManager()
+	modelTimestamp := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	first := modelHistoryReading("SC-001", modelTimestamp, modelTimestamp)
+	duplicate := modelHistoryReading(
+		"SC-001",
+		modelTimestamp,
+		modelTimestamp.Add(time.Hour),
+	)
+
+	if !history.Add(first) {
+		t.Fatal("expected first reading to be accepted")
+	}
+	if history.Add(duplicate) {
+		t.Fatal("expected duplicate model timestamp to be ignored")
+	}
+	if got := len(history.Readings("SC-001")); got != 1 {
+		t.Fatalf("history length = %d, want 1", got)
+	}
+}
+
+func TestModelHistoryManagerOrdersByModelTimestamp(t *testing.T) {
+	history := NewModelHistoryManager()
+	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	laterModel := modelHistoryReading(
+		"SC-001",
+		start.Add(time.Hour),
+		start,
+	)
+	earlierModel := modelHistoryReading(
+		"SC-001",
+		start,
+		start.Add(2*time.Hour),
+	)
+
+	history.Restore([]Telemetry{laterModel, earlierModel})
+	readings := history.Readings("SC-001")
+
+	if len(readings) != 2 {
+		t.Fatalf("history length = %d, want 2", len(readings))
+	}
+	if !readings[0].ModelTimestamp.Equal(start) ||
+		!readings[1].ModelTimestamp.Equal(start.Add(time.Hour)) {
+		t.Fatalf("history not ordered by model timestamp: %+v", readings)
+	}
+	if !readings[0].Timestamp.Equal(start.Add(2 * time.Hour)) {
+		t.Errorf("actual timestamp was not preserved independently")
+	}
+}
+
+func TestModelHistoryManagerRejectsOlderReadingBeforeRetentionLimit(t *testing.T) {
+	history := NewModelHistoryManager()
+	anchor := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 10; i++ {
+		timestamp := anchor.Add(time.Duration(i) * 15 * time.Minute)
+		if !history.Add(modelHistoryReading("SC-001", timestamp, timestamp)) {
+			t.Fatalf("expected reading %d to be accepted during initial construction", i)
+		}
+	}
+
+	older := modelHistoryReading(
+		"SC-001",
+		anchor.Add(-15*time.Minute),
+		anchor.Add(-15*time.Minute),
+	)
+	if history.Add(older) {
+		t.Fatal("reading older than the established lifecycle anchor was accepted")
+	}
+
+	readings := history.Readings("SC-001")
+	if len(readings) != 10 {
+		t.Fatalf("history length = %d, want 10", len(readings))
+	}
+	if !readings[0].ModelTimestamp.Equal(anchor) {
+		t.Errorf("lifecycle anchor = %s, want %s", readings[0].ModelTimestamp, anchor)
+	}
+}
+
+func TestModelHistoryManagerExcludesLegacyAndIncompleteReadings(t *testing.T) {
+	history := NewModelHistoryManager()
+	now := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	legacy := Telemetry{ScooterID: "SC-001", Timestamp: now}
+	incomplete := modelHistoryReading("SC-001", now, now)
+	incomplete.MotorTorque = nil
+
+	if history.Add(legacy) {
+		t.Fatal("legacy reading without model data was accepted")
+	}
+	if history.Add(incomplete) {
+		t.Fatal("incomplete model reading was accepted")
+	}
+	if got := len(history.Readings("SC-001")); got != 0 {
+		t.Fatalf("history length = %d, want 0", got)
+	}
+}
+
+func TestModelHistoryManagerRetainsLifecycleAnchor(t *testing.T) {
+	history := NewModelHistoryManager()
+	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+
+	history.Add(modelHistoryReading("SC-001", start, start.Add(400*time.Hour)))
+	for i := 400; i >= 1; i-- {
+		modelTimestamp := start.Add(time.Duration(i) * time.Minute)
+		eventTimestamp := start.Add(time.Duration(400-i) * time.Hour)
+		history.Add(modelHistoryReading("SC-001", modelTimestamp, eventTimestamp))
+	}
+
+	readings := history.Readings("SC-001")
+	if len(readings) != modelHistoryLimit {
+		t.Fatalf("history length = %d, want %d", len(readings), modelHistoryLimit)
+	}
+	if !readings[0].ModelTimestamp.Equal(start) {
+		t.Errorf("lifecycle anchor = %s, want %s", readings[0].ModelTimestamp, start)
+	}
+	if !readings[1].ModelTimestamp.Equal(start.Add(2 * time.Minute)) {
+		t.Errorf("second retained timestamp = %s, want lifecycle minute 2", readings[1].ModelTimestamp)
+	}
+	if !readings[len(readings)-1].ModelTimestamp.Equal(start.Add(400 * time.Minute)) {
+		t.Errorf("latest timestamp = %s, want lifecycle minute 400", readings[len(readings)-1].ModelTimestamp)
+	}
+
+	olderThanAnchor := modelHistoryReading(
+		"SC-001",
+		start.Add(-time.Minute),
+		start.Add(-time.Hour),
+	)
+	if history.Add(olderThanAnchor) {
+		t.Fatal("reading older than the lifecycle anchor was accepted")
+	}
+	readings = history.Readings("SC-001")
+	if len(readings) != modelHistoryLimit ||
+		!readings[0].ModelTimestamp.Equal(start) {
+		t.Fatalf("older reading replaced lifecycle anchor: %+v", readings)
+	}
+}
+
+func TestLoadModelHistoryRestoresUsableManagerHistory(t *testing.T) {
+	start := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	firstEvent := start.Add(3 * time.Hour)
+	secondEvent := start.Add(2 * time.Hour)
+	firstModel := start
+	secondModel := start.Add(15 * time.Minute)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/query_sql" {
+			t.Errorf("request path = %q, want /api/v3/query_sql", r.URL.Path)
+		}
+		if r.URL.Query().Get("db") != "evpulse" {
+			t.Errorf("database = %q, want evpulse", r.URL.Query().Get("db"))
+		}
+		if r.URL.Query().Get("format") != "jsonl" {
+			t.Errorf("format = %q, want jsonl", r.URL.Query().Get("format"))
+		}
+		query := r.URL.Query().Get("q")
+
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("missing configured InfluxDB authorization")
+		}
+
+		if strings.HasPrefix(strings.TrimSpace(query), "SHOW COLUMNS") {
+			columns := []string{
+				"model_timestamp",
+				"Motor_Temperature",
+				"Battery_Temperature",
+				"Motor_Vibration",
+				"SoH",
+				"Power_Consumption",
+				"Load_Weight",
+				"Motor_Torque",
+				"Brake_Pad_Wear",
+				"data_source",
+			}
+
+			for _, column := range columns {
+				_, _ = fmt.Fprintf(
+					w,
+					`{"column_name":%q}`+"\n",
+					column,
+				)
+			}
+			return
+		}
+
+		for _, required := range []string{
+			"SELECT scooter_id, time, model_timestamp",
+			`"Motor_Temperature"`,
+			`"Battery_Temperature"`,
+			`"Motor_Vibration"`,
+			`"SoH"`,
+			`"Power_Consumption"`,
+			`"Load_Weight"`,
+			`"Motor_Torque"`,
+			`"Brake_Pad_Wear"`,
+			"data_source",
+			"FROM scooter_telemetry",
+		} {
+			if !strings.Contains(query, required) {
+				t.Errorf("SQL query missing %q: %s", required, query)
+			}
+		}
+		if r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("missing configured InfluxDB authorization")
+		}
+
+		_, _ = fmt.Fprintf(w,
+			`{"scooter_id":"SC-001","time":%q,"model_timestamp":%q,"Motor_Temperature":40,"Battery_Temperature":35,"Motor_Vibration":0.2,"SoH":0.9,"Power_Consumption":100,"Load_Weight":1000,"Motor_Torque":150,"Brake_Pad_Wear":0.8,"data_source":"simulated"}`+"\n"+
+				`{"scooter_id":"SC-001","time":%q,"model_timestamp":%q,"Motor_Temperature":41,"Battery_Temperature":36,"Motor_Vibration":0.3,"SoH":0.89,"Power_Consumption":110,"Load_Weight":1100,"Motor_Torque":160,"Brake_Pad_Wear":0.79,"data_source":"simulated"}`+"\n",
+			firstEvent.Format(time.RFC3339Nano),
+			firstModel.Format(time.RFC3339Nano),
+			secondEvent.Format(time.RFC3339Nano),
+			secondModel.Format(time.RFC3339Nano),
+		)
+	}))
+	defer server.Close()
+
+	readings, err := loadModelHistory(
+		context.Background(),
+		server.Client(),
+		server.URL,
+		"evpulse",
+		"test-token",
+	)
+	if err != nil {
+		t.Fatalf("loadModelHistory returned error: %v", err)
+	}
+
+	history := NewModelHistoryManager()
+	history.Restore(readings)
+	restored := history.Readings("SC-001")
+	if len(restored) != 2 {
+		t.Fatalf("restored history length = %d, want 2", len(restored))
+	}
+	if !restored[0].ModelTimestamp.Equal(firstModel) ||
+		!restored[1].ModelTimestamp.Equal(secondModel) {
+		t.Fatalf("restored readings not ordered by model time: %+v", restored)
+	}
+	if !restored[0].Timestamp.Equal(firstEvent) ||
+		!restored[1].Timestamp.Equal(secondEvent) {
+		t.Fatalf("restored actual timestamps were changed")
+	}
+	if restored[0].MotorTemperature == nil ||
+		*restored[0].MotorTemperature != 40 {
+		t.Fatal("restored model measurement is missing")
+	}
+	if restored[0].DataSource == nil || *restored[0].DataSource != "simulated" {
+		t.Fatal("restored data_source is missing")
+	}
+}
+
+func TestLoadModelHistorySkipsLegacySchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(
+			strings.TrimSpace(r.URL.Query().Get("q")),
+			"SHOW COLUMNS",
+		) {
+			t.Errorf("unexpected query: %s", r.URL.Query().Get("q"))
+		}
+
+		columns := []string{
+			"battery_temp_c",
+			"battery_voltage",
+			"motor_rpm",
+			"odometer_km",
+			"scooter_id",
+			"status",
+			"time",
+		}
+
+		for _, column := range columns {
+			_, _ = fmt.Fprintf(w, `{"column_name":%q}`+"\n", column)
+		}
+	}))
+	defer server.Close()
+
+	readings, err := loadModelHistory(
+		context.Background(),
+		server.Client(),
+		server.URL,
+		"telemetry",
+		"test-token",
+	)
+
+	if err != nil {
+		t.Fatalf("expected legacy schema to be skipped, got error: %v", err)
+	}
+
+	if len(readings) != 0 {
+		t.Fatalf("expected empty model history, got %d readings", len(readings))
+	}
+}
+
+func TestLoadModelHistoryRejectsPartialSchema(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		columns := []string{
+			"model_timestamp",
+			"Motor_Temperature",
+			"Battery_Temperature",
+		}
+
+		for _, column := range columns {
+			_, _ = fmt.Fprintf(w, `{"column_name":%q}`+"\n", column)
+		}
+	}))
+	defer server.Close()
+
+	_, err := loadModelHistory(
+		context.Background(),
+		server.Client(),
+		server.URL,
+		"telemetry",
+		"test-token",
+	)
+
+	if err == nil {
+		t.Fatal("expected incomplete XModel schema error")
+	}
+
+	if !strings.Contains(err.Error(), "incomplete XModel schema") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestMQTTIntakeAddsOnlyCompleteModelReadings(t *testing.T) {
+	history := NewModelHistoryManager()
+	queue := make(chan queuedTelemetry, 3)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+
+	complete := modelHistoryReading("SC-001", now, now.Add(time.Hour))
+	legacy := Telemetry{
+		ScooterID: "SC-001",
+		Timestamp: now.Add(2 * time.Hour),
+	}
+	incomplete := modelHistoryReading(
+		"SC-001",
+		now.Add(15*time.Minute),
+		now.Add(3*time.Hour),
+	)
+	incomplete.MotorTorque = nil
+
+	for _, reading := range []Telemetry{complete, legacy, incomplete} {
+		if !enqueueTelemetry(ctx, queue, history, nil, reading, nil) {
+			t.Fatal("expected valid intake reading to be queued")
+		}
+	}
+
+	if got := len(queue); got != 3 {
+		t.Fatalf("queued readings = %d, want 3", got)
+	}
+	readings := history.Readings("SC-001")
+	if len(readings) != 1 {
+		t.Fatalf("model history length = %d, want only complete XModel reading", len(readings))
+	}
+	if !readings[0].ModelTimestamp.Equal(now) {
+		t.Errorf("stored model timestamp = %s, want %s", readings[0].ModelTimestamp, now)
 	}
 }
 
