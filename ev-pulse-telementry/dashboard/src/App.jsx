@@ -640,7 +640,10 @@ function PredictionPanel({
           <p className="eyebrow">XModel</p>
           <h2 id="prediction-heading">Remaining useful life predictions</h2>
         </div>
-        <small>Age is measured from actual inference completion time.</small>
+        <small>
+          Age is measured from actual inference completion time. Virtual time
+          advances 15 minutes per simulator tick.
+        </small>
       </div>
 
       <div className="prediction-grid">
@@ -693,7 +696,7 @@ function PredictionPanel({
                         value={prediction.is_critical ? "Critical" : "Not critical"}
                       />
                       <Reading
-                        label="Model timestamp"
+                        label="Simulated telemetry time"
                         value={new Date(
                           prediction.model_timestamp
                         ).toLocaleString()}
@@ -759,7 +762,8 @@ function MaintenanceAlertPanel({
         </div>
         <small>
           Alert state is separate from prediction freshness and is never cleared
-          by a stale prediction.
+          by a stale prediction. Virtual time advances 15 minutes per simulator
+          tick.
         </small>
       </div>
 
@@ -834,7 +838,7 @@ function MaintenanceAlertPanel({
                     value={`${alert.rul_conservative_hours.toFixed(1)} h`}
                   />
                   <Reading
-                    label="Model timestamp"
+                    label="Simulated telemetry time"
                     value={new Date(alert.model_timestamp).toLocaleString()}
                   />
                   <Reading
