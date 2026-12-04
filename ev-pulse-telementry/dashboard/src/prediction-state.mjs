@@ -95,6 +95,34 @@ export function normalizeEventTimestamp(value, key, eventName = "Event") {
   return new Date(timestamp).toISOString();
 }
 
+// telemetry_timestamp is the actual event time of the newest reading used for
+// inference. It is absent on events emitted before it was propagated.
+function normalizeOptionalEventTimestamp(value, key, eventName) {
+  if (value === undefined || value === null) return null;
+  return normalizeEventTimestamp(value, key, eventName);
+}
+
+export function formatEventTime(value) {
+  const timestamp = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(timestamp)) return "Unavailable";
+  return new Date(timestamp).toLocaleString();
+}
+
+// Model time is the simulator's accelerated virtual clock used for XModel
+// features; it is shown only as simulation progress, never as event time.
+export function eventTimeReadings(event) {
+  return [
+    {
+      label: "Telemetry event time",
+      value: formatEventTime(event.telemetry_timestamp),
+    },
+    {
+      label: "Simulation progress (virtual clock)",
+      value: formatEventTime(event.model_timestamp),
+    },
+  ];
+}
+
 export function parsePredictionEvent(value) {
   if (!isRecord(value)) {
     throw new Error("Prediction event must be an object.");
@@ -132,6 +160,11 @@ export function parsePredictionEvent(value) {
     model_timestamp: normalizeEventTimestamp(
       value.model_timestamp,
       "model_timestamp",
+      "Prediction"
+    ),
+    telemetry_timestamp: normalizeOptionalEventTimestamp(
+      value.telemetry_timestamp,
+      "telemetry_timestamp",
       "Prediction"
     ),
     inference_completed_at: normalizeEventTimestamp(
@@ -205,6 +238,11 @@ export function parseMaintenanceAlertEvent(value) {
     model_timestamp: normalizeEventTimestamp(
       value.model_timestamp,
       "model_timestamp",
+      "Maintenance alert"
+    ),
+    telemetry_timestamp: normalizeOptionalEventTimestamp(
+      value.telemetry_timestamp,
+      "telemetry_timestamp",
       "Maintenance alert"
     ),
     inference_completed_at: normalizeEventTimestamp(

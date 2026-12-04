@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import Sparkline from "./components/Sparkline.jsx";
 import {
+  eventTimeReadings,
   maintenanceAlertAvailability,
   parseWebSocketMessage,
   predictionAvailability,
@@ -695,12 +696,9 @@ function PredictionPanel({
                         label="Critical status"
                         value={prediction.is_critical ? "Critical" : "Not critical"}
                       />
-                      <Reading
-                        label="Simulated telemetry time"
-                        value={new Date(
-                          prediction.model_timestamp
-                        ).toLocaleString()}
-                      />
+                      {eventTimeReadings(prediction).map((reading) => (
+                        <Reading key={reading.label} {...reading} />
+                      ))}
                       <Reading
                         label="Inference completed"
                         value={new Date(
@@ -837,10 +835,9 @@ function MaintenanceAlertPanel({
                     label="Conservative RUL"
                     value={`${alert.rul_conservative_hours.toFixed(1)} h`}
                   />
-                  <Reading
-                    label="Simulated telemetry time"
-                    value={new Date(alert.model_timestamp).toLocaleString()}
-                  />
+                  {eventTimeReadings(alert).map((reading) => (
+                    <Reading key={reading.label} {...reading} />
+                  ))}
                   <Reading
                     label="Transition timestamp"
                     value={new Date(

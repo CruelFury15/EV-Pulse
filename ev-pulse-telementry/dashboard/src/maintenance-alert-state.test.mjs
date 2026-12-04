@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  eventTimeReadings,
   MAINTENANCE_ALERT_EVENT_TYPE,
   maintenanceAlertAvailability,
   parseMaintenanceAlertEvent,
@@ -20,6 +21,7 @@ function event(overrides = {}) {
     rul_predicted_hours: 72.5,
     rul_conservative_hours: 60,
     model_timestamp: "2028-06-07T08:15:00Z",
+    telemetry_timestamp: "2026-12-02T13:29:28Z",
     inference_completed_at: "2026-12-02T13:29:30Z",
     transition_timestamp: "2026-12-02T13:29:30Z",
     ...overrides,
@@ -174,4 +176,24 @@ test("prediction messages do not mutate independent maintenance alert state", ()
     "prediction"
   );
   assert.equal(state["SC-001"].current_state, "CRITICAL");
+});
+
+test("maintenance alert card shows telemetry event time separately from model time", () => {
+  const parsed = parseMaintenanceAlertEvent(event());
+  assert.equal(parsed.telemetry_timestamp, "2026-12-02T13:29:28.000Z");
+  assert.equal(parsed.model_timestamp, "2028-06-07T08:15:00.000Z");
+
+  const [eventTime, simulation] = eventTimeReadings(parsed);
+  assert.equal(eventTime.label, "Telemetry event time");
+  assert.equal(
+    eventTime.value,
+    new Date("2026-12-02T13:29:28Z").toLocaleString()
+  );
+  assert.equal(simulation.label, "Simulation progress (virtual clock)");
+
+  const legacy = event();
+  delete legacy.telemetry_timestamp;
+  const parsedLegacy = parseMaintenanceAlertEvent(legacy);
+  assert.equal(parsedLegacy.telemetry_timestamp, null);
+  assert.equal(eventTimeReadings(parsedLegacy)[0].value, "Unavailable");
 });

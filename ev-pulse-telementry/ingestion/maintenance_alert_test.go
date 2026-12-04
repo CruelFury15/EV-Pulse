@@ -87,6 +87,7 @@ func maintenanceAlertTestPrediction(
 		ScooterID:            vehicleID,
 		VehicleID:            vehicleID,
 		ModelTimestamp:       time.Date(2028, 6, 7, 8, 0, 0, 0, time.UTC).Add(time.Duration(step) * 15 * time.Minute),
+		TelemetryTimestamp:   time.Date(2026, 12, 2, 8, 59, 0, 0, time.UTC).Add(time.Duration(step) * time.Minute),
 		InferenceCompletedAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC).Add(time.Duration(step) * time.Minute),
 		RULPredictedHours:    72.5,
 		RULConservativeHours: 60,
@@ -717,7 +718,9 @@ func TestMaintenanceAlertPersistenceControlsBroadcast(t *testing.T) {
 	}
 	predictionEvent := <-client.predictionSend
 	if predictionEvent.EventType != PredictionEventType ||
-		predictionEvent.VehicleID != result.VehicleID {
+		predictionEvent.VehicleID != result.VehicleID ||
+		predictionEvent.TelemetryTimestamp == nil ||
+		!predictionEvent.TelemetryTimestamp.Equal(result.TelemetryTimestamp) {
 		t.Fatalf("prediction event does not match persisted result: %+v", predictionEvent)
 	}
 	event := <-client.maintenanceAlertSend
@@ -731,6 +734,8 @@ func TestMaintenanceAlertPersistenceControlsBroadcast(t *testing.T) {
 		event.RULPredictedHours != result.RULPredictedHours ||
 		event.RULConservativeHours != result.RULConservativeHours ||
 		!event.ModelTimestamp.Equal(result.ModelTimestamp) ||
+		event.TelemetryTimestamp == nil ||
+		!event.TelemetryTimestamp.Equal(result.TelemetryTimestamp) ||
 		!event.InferenceCompletedAt.Equal(result.InferenceCompletedAt) ||
 		!event.TransitionTimestamp.Equal(result.InferenceCompletedAt) {
 		t.Fatalf("maintenance alert event does not match persisted transition: %+v", event)
@@ -886,5 +891,35 @@ func testMaintenanceAlertTransition() MaintenanceAlertTransition {
 		ModelTimestamp:       result.ModelTimestamp,
 		InferenceCompletedAt: result.InferenceCompletedAt,
 		TransitionTimestamp:  result.InferenceCompletedAt,
+	}
+}
+
+func TestMaintenanceAlertEventTelemetryTimestampIsOptional(t *testing.T) {
+	transition := testMaintenanceAlertTransition()
+	transition.TelemetryTimestamp = time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	payload, err := json.Marshal(newMaintenanceAlertEvent(transition))
+	if err != nil {
+		t.Fatalf("marshal maintenance alert event: %v", err)
+	}
+	if !strings.Contains(string(payload), `"telemetry_timestamp":"2026-12-02T09:00:00Z"`) {
+		t.Fatalf("telemetry timestamp missing from event: %s", payload)
+	}
+
+	line, err := maintenanceAlertLineProtocol(transition)
+	if err != nil {
+		t.Fatalf("maintenanceAlertLineProtocol: %v", err)
+	}
+	if strings.Contains(line, "telemetry_timestamp") {
+		t.Fatalf("maintenance alert schema changed: %s", line)
+	}
+
+	// Transitions restored from storage have no telemetry time.
+	transition.TelemetryTimestamp = time.Time{}
+	payload, err = json.Marshal(newMaintenanceAlertEvent(transition))
+	if err != nil {
+		t.Fatalf("marshal restored maintenance alert event: %v", err)
+	}
+	if strings.Contains(string(payload), "telemetry_timestamp") {
+		t.Fatalf("unknown telemetry time should be omitted: %s", payload)
 	}
 }

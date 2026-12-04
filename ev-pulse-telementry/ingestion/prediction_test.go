@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -18,6 +19,7 @@ func validPredictionResult() PredictionResult {
 	return PredictionResult{
 		ScooterID:            "SC-PREDICTION",
 		ModelTimestamp:       time.Date(2028, 6, 7, 8, 9, 0, 0, time.UTC),
+		TelemetryTimestamp:   time.Date(2026, 12, 2, 9, 18, 29, 0, time.UTC),
 		InferenceCompletedAt: time.Date(2026, 12, 2, 9, 18, 30, 123456789, time.UTC),
 		VehicleID:            "SC-PREDICTION",
 		RULPredictedHours:    120.5,
@@ -529,5 +531,46 @@ func TestConcurrentDuplicatePredictionWritesPersistOnce(t *testing.T) {
 	}
 	if !matched {
 		t.Fatalf("stored point is not one of the concurrent candidate results: %s", point.line)
+	}
+}
+
+func TestPredictionEventJSONCarriesTelemetryTimestampSeparately(t *testing.T) {
+	result := validPredictionResult()
+	payload, err := json.Marshal(newPredictionEvent(result))
+	if err != nil {
+		t.Fatalf("marshal prediction event: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal prediction event: %v", err)
+	}
+	want := map[string]string{
+		"telemetry_timestamp":    result.TelemetryTimestamp.Format(time.RFC3339Nano),
+		"model_timestamp":        result.ModelTimestamp.Format(time.RFC3339Nano),
+		"inference_completed_at": result.InferenceCompletedAt.Format(time.RFC3339Nano),
+	}
+	for key, value := range want {
+		if decoded[key] != value {
+			t.Fatalf("%s = %v, want %s; payload %s", key, decoded[key], value, payload)
+		}
+	}
+
+	result.TelemetryTimestamp = time.Time{}
+	payload, err = json.Marshal(newPredictionEvent(result))
+	if err != nil {
+		t.Fatalf("marshal prediction event without telemetry time: %v", err)
+	}
+	if strings.Contains(string(payload), "telemetry_timestamp") {
+		t.Fatalf("unknown telemetry time should be omitted: %s", payload)
+	}
+}
+
+func TestPredictionLineProtocolDoesNotPersistTelemetryTimestamp(t *testing.T) {
+	line, err := predictionLineProtocol(validPredictionResult())
+	if err != nil {
+		t.Fatalf("predictionLineProtocol: %v", err)
+	}
+	if strings.Contains(line, "telemetry_timestamp") {
+		t.Fatalf("prediction schema changed: %s", line)
 	}
 }

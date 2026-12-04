@@ -186,6 +186,7 @@ type PredictionThresholds struct {
 type PredictionResult struct {
 	ScooterID            string
 	ModelTimestamp       time.Time
+	TelemetryTimestamp   time.Time
 	InferenceCompletedAt time.Time
 	VehicleID            string
 	RULPredictedHours    float64
@@ -434,6 +435,7 @@ func (s *InferenceScheduler) processJob(scooterID string) {
 	}
 
 	latestTimestamp := *readings[len(readings)-1].ModelTimestamp
+	latestTelemetryTimestamp := readings[len(readings)-1].Timestamp
 	s.mu.Lock()
 	state := s.states[scooterID]
 	alreadyProcessed := !state.lastSuccess.IsZero() &&
@@ -471,6 +473,7 @@ func (s *InferenceScheduler) processJob(scooterID string) {
 	} else if s.handler != nil {
 		result.ScooterID = scooterID
 		result.ModelTimestamp = latestTimestamp
+		result.TelemetryTimestamp = latestTelemetryTimestamp
 		result.InferenceCompletedAt = completedAt
 		s.handler(result)
 	}

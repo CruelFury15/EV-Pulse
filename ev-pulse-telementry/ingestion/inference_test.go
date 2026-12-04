@@ -318,6 +318,14 @@ func TestInferenceEligibilityAndPythonRequestContract(t *testing.T) {
 			result.InferenceCompletedAt,
 		)
 	}
+	if !result.TelemetryTimestamp.Equal(reading.Timestamp) ||
+		result.TelemetryTimestamp.Equal(result.ModelTimestamp) {
+		t.Fatalf(
+			"telemetry timestamp = %s, want actual event time %s of the latest reading",
+			result.TelemetryTimestamp,
+			reading.Timestamp,
+		)
+	}
 	if result.ScooterID != "SC-ELIGIBLE" ||
 		!result.ModelTimestamp.Equal(*reading.ModelTimestamp) ||
 		result.VehicleID != "SC-ELIGIBLE" ||
@@ -523,6 +531,8 @@ func TestPersistAndBroadcastPredictionOnlyWhenNewlyWritten(t *testing.T) {
 		event.IsCritical != result.IsCritical ||
 		event.ThresholdsUsed != result.ThresholdsUsed ||
 		!event.ModelTimestamp.Equal(result.ModelTimestamp) ||
+		event.TelemetryTimestamp == nil ||
+		!event.TelemetryTimestamp.Equal(result.TelemetryTimestamp) ||
 		!event.InferenceCompletedAt.Equal(result.InferenceCompletedAt) {
 		t.Fatalf("prediction event does not match persisted result: %+v", event)
 	}

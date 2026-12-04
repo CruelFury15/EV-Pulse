@@ -37,6 +37,7 @@ type PredictionEvent struct {
 	IsCritical           bool                 `json:"is_critical"`
 	ThresholdsUsed       PredictionThresholds `json:"thresholds_used"`
 	ModelTimestamp       time.Time            `json:"model_timestamp"`
+	TelemetryTimestamp   *time.Time           `json:"telemetry_timestamp,omitempty"`
 	InferenceCompletedAt time.Time            `json:"inference_completed_at"`
 }
 
@@ -51,8 +52,18 @@ func newPredictionEvent(result PredictionResult) PredictionEvent {
 		IsCritical:           result.IsCritical,
 		ThresholdsUsed:       result.ThresholdsUsed,
 		ModelTimestamp:       result.ModelTimestamp,
+		TelemetryTimestamp:   optionalTimestamp(result.TelemetryTimestamp),
 		InferenceCompletedAt: result.InferenceCompletedAt,
 	}
+}
+
+// optionalTimestamp omits unknown event times, such as alerts recovered from
+// storage that predate telemetry_timestamp propagation.
+func optionalTimestamp(value time.Time) *time.Time {
+	if value.IsZero() {
+		return nil
+	}
+	return &value
 }
 
 type InfluxPredictionWriter struct {

@@ -112,6 +112,7 @@ type MaintenanceAlertTransition struct {
 	RULPredictedHours    float64
 	RULConservativeHours float64
 	ModelTimestamp       time.Time
+	TelemetryTimestamp   time.Time
 	InferenceCompletedAt time.Time
 	TransitionTimestamp  time.Time
 }
@@ -127,6 +128,7 @@ type MaintenanceAlertEvent struct {
 	RULPredictedHours    float64               `json:"rul_predicted_hours"`
 	RULConservativeHours float64               `json:"rul_conservative_hours"`
 	ModelTimestamp       time.Time             `json:"model_timestamp"`
+	TelemetryTimestamp   *time.Time            `json:"telemetry_timestamp,omitempty"`
 	InferenceCompletedAt time.Time             `json:"inference_completed_at"`
 	TransitionTimestamp  time.Time             `json:"transition_timestamp"`
 }
@@ -145,6 +147,7 @@ func newMaintenanceAlertEvent(
 		RULPredictedHours:    transition.RULPredictedHours,
 		RULConservativeHours: transition.RULConservativeHours,
 		ModelTimestamp:       transition.ModelTimestamp,
+		TelemetryTimestamp:   optionalTimestamp(transition.TelemetryTimestamp),
 		InferenceCompletedAt: transition.InferenceCompletedAt,
 		TransitionTimestamp:  transition.TransitionTimestamp,
 	}
@@ -655,6 +658,7 @@ func (e *MaintenanceAlertEngine) EvaluateAndPersist(
 			RULPredictedHours:    result.RULPredictedHours,
 			RULConservativeHours: result.RULConservativeHours,
 			ModelTimestamp:       result.ModelTimestamp,
+			TelemetryTimestamp:   result.TelemetryTimestamp,
 			InferenceCompletedAt: result.InferenceCompletedAt,
 			TransitionTimestamp:  result.InferenceCompletedAt,
 		}
