@@ -1,25 +1,43 @@
 # EV Predictive Maintenance & Telemetry Analytics
 
-A real-time EV telemetry and predictive maintenance project that combines MQTT-driven scooter data ingestion, a React dashboard, and an XGBoost-based RUL prediction pipeline.
+![Go](https://img.shields.io/badge/Go-1.22-00ADD8?logo=go&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![Node](https://img.shields.io/badge/Node.js-18%2B-339933?logo=node.js&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-blue)
 
-## Overview
+Real-time EV scooter telemetry (MQTT → Go → InfluxDB 3 → live React dashboard) plus an XGBoost model that predicts battery Remaining Useful Life (RUL) and raises maintenance alerts.
 
-This repository contains two core workstreams:
-
-- EV-Pulse: live telemetry collection, ingestion, storage, and dashboarding.
-- XModel: battery remaining useful life (RUL) prediction and maintenance alerting.
-
-The system is designed to detect degradation patterns from EV telemetry and surface them through a web dashboard and prediction APIs.
+![EV Pulse dashboard with five simulated scooters](docs/images/dashboard.png)
 
 ## Table of Contents
 
-1. [Architecture](#architecture)
-2. [Repository Structure](#repository-structure)
-3. [Workstreams](#workstreams)
+1. [Quick Start](#quick-start)
+2. [Architecture](#architecture)
+3. [Repository Structure](#repository-structure)
 4. [Tech Stack](#tech-stack)
-5. [Setup & Configuration](#setup--configuration)
-6. [API Reference](#api-reference)
-7. [Notes](#notes)
+5. [Detailed Setup](#detailed-setup)
+6. [Environment Variables](#environment-variables)
+7. [Verify It Works](#verify-it-works)
+8. [API Reference](#api-reference)
+9. [XModel Performance](#xmodel-performance)
+10. [Troubleshooting](#troubleshooting)
+11. [Contributing](#contributing)
+12. [License](#license)
+
+---
+
+## Quick Start
+
+Runs the live telemetry dashboard. Assumes Go 1.22+, Node.js 18+, Python 3.12, a Mosquitto broker on `localhost:1883` and an InfluxDB 3 server on `localhost:8181` are already running (see [Detailed Setup](#detailed-setup)). Run each block in its own terminal from the repository root.
+
+```bash
+cp .env.example .env                       # then set INFLUXDB3_TOKEN
+cd ev-pulse-telemetry/ingestion && go run .
+cd ev-pulse-telemetry/simulator && pip install -r requirements.txt && python main.py
+cd ev-pulse-telemetry/dashboard && npm install && npm run dev
+```
+
+Open http://localhost:5173. Five scooters (`SC-001` to `SC-005`) should appear within a few seconds. See [Verify It Works](#verify-it-works).
 
 ---
 
@@ -27,21 +45,26 @@ The system is designed to detect degradation patterns from EV telemetry and surf
 
 ```mermaid
 flowchart LR
-    SIM[Simulator] --> MQTT[MQTT Broker]
-    MQTT --> ING[Go Ingestion Service]
-    ING --> DB[(InfluxDB 3)]
-    ING --> WS[WebSocket Hub]
-    WS --> DASH[React Dashboard]
-    DASH --> AI[Flask AI Service]
-    AI --> XMODEL[XModel Production Artifacts]
+    SIM[Python Simulator] -->|MQTT evpulse/telemetry/+| MQTT[Mosquitto Broker]
+    MQTT --> ING[Go Ingestion Service :8080]
+    ING -->|line protocol| DB[(InfluxDB 3 :8181)]
+    ING -->|WebSocket /ws + REST /api/scooters| DASH[React Dashboard :5173]
+    XM[XModel API :5001] --> ART[XModel/production artifacts]
+    AI[EV-Pulse AI Service :8000] --> ART
 ```
 
-### System Flow
+1. The simulator publishes one JSON reading per scooter per interval to `evpulse/telemetry/<scooter_id>`.
+2. The ingestion service subscribes, classifies each reading as `nominal`, `warning` or `urgent`, writes it to InfluxDB, and broadcasts it over WebSocket.
+3. The dashboard loads a snapshot from `/api/scooters`, then streams updates from `/ws`.
+4. Two Flask services serve the RUL model independently: the standalone XModel API and the EV-Pulse AI service. Both load the same artifacts from `XModel/production/`. Neither is called by the ingestion service or the dashboard yet.
 
-- The simulator publishes telemetry over MQTT.
-- The Go ingestion service receives messages and writes them to InfluxDB.
-- The same service broadcasts the latest state over WebSocket to the dashboard.
-- The Flask AI service loads the XModel production artifacts and exposes prediction endpoints.
+**Status rules** (ingestion service, using `TEMP_WARNING_C`, default `50`):
+
+| Status | Condition |
+| --- | --- |
+| `urgent` | battery temp ≥ `TEMP_WARNING_C + 8` °C, or voltage ≤ 44 V |
+| `warning` | battery temp ≥ `TEMP_WARNING_C` °C, or voltage ≤ 47 V |
+| `nominal` | otherwise |
 
 ---
 
@@ -49,80 +72,22 @@ flowchart LR
 
 ```text
 EV-Pulse/
-├── .env                          # secrets — gitignored
-├── .env.example                  # template — safe to commit
-├── .gitignore
-├── EV-Pulse/                     # Real-time telemetry platform
-│   ├── ingestion/                # Go service: MQTT → InfluxDB + WebSocket
-│   │   ├── main.go
-│   │   ├── go.mod
-│   │   └── go.sum
-│   ├── ai-service/               # Flask service for XModel scoring
-│   │   ├── main.py
-│   │   └── requirements.txt
-│   ├── dashboard/                # React + Vite dashboard
-│   │   ├── src/
-│   │   ├── package.json
-│   │   └── vite.config.js
-│   ├── simulator/                # Telemetry generator
-│   │   ├── main.py
-│   │   └── requirements.txt
-│   ├── mosquitto/                # MQTT broker config
-│   │   └── config/
-│   └── data/                     # Runtime data directory
-├── XModel/                       # Production RUL ML pipeline
-│   ├── app.py                    # Flask inference API
-│   ├── ev_rul_pipeline.py        # Training pipeline
-│   ├── model.ipynb               # exploratory analysis
-│   ├── postman_test_data.json    # sample payloads
-│   ├── EV_Predictive_Maintenance_Dataset.csv
-│   └── production/               # saved model artefacts
-│       ├── reg_model.pkl
-│       ├── cls_model.pkl
-│       ├── scaler.pkl
-│       └── metadata.json
-└── README.md
+├── .env.example                  # config template (copy to .env, which is gitignored)
+├── LICENSE
+├── docs/images/                  # README screenshots
+├── ev-pulse-telemetry/           # Real-time telemetry platform
+│   ├── ingestion/                # Go: MQTT → InfluxDB 3 + WebSocket/REST
+│   ├── ai-service/               # Flask: RUL scoring with XModel artifacts
+│   ├── dashboard/                # React 19 + Vite 6 dashboard
+│   └── simulator/                # Python MQTT telemetry generator
+└── XModel/                       # RUL ML pipeline
+    ├── ev_rul_pipeline.py        # training script → production/
+    ├── app.py                    # Flask inference API
+    ├── model.ipynb               # exploratory analysis
+    └── postman_test_data.json    # sample /predict payload (96+ readings)
 ```
 
----
-
-## Workstreams
-
-### EV-Pulse — Real-Time Telemetry Platform
-
-This workstream ingests scooter telemetry over MQTT, stores it in InfluxDB 3, and exposes the latest state via a WebSocket and REST snapshot endpoint.
-
-**Key responsibilities:**
-
-- MQTT ingest from simulator or external devices
-- real-time telemetry processing in Go
-- time-series persistence in InfluxDB
-- live dashboard updates with React
-- AI-powered scoring integration through the Flask service
-
-### XModel — RUL Prediction Pipeline
-
-This workstream trains and serves the production RUL model used for battery health and maintenance forecasting.
-
-**Pipeline summary:**
-
-- sensor preprocessing and feature creation
-- group-aware splitting to avoid leakage across vehicle lifecycles
-- hybrid regression + classification alert logic
-- model export into `XModel/production`
-- API access through `XModel/app.py`
-
-**Performance summary:**
-
-| Metric | Value |
-| --- | --- |
-| RMSE | 0.79 h |
-| MAE | 0.58 h |
-| R² | 0.9980 |
-| ROC-AUC | 0.9997 |
-| Hybrid Precision | 98.57% |
-| Hybrid Recall | 99.08% |
-| Hybrid F1 | 0.9882 |
+Not committed (gitignored): `.env`, `XModel/EV_Predictive_Maintenance_Dataset.csv`, and the generated `XModel/production/` folder (`reg_model.pkl`, `cls_model.pkl`, `scaler.pkl`, `metadata.json`).
 
 ---
 
@@ -130,100 +95,227 @@ This workstream trains and serves the production RUL model used for battery heal
 
 | Layer | Technology | Version |
 | --- | --- | --- |
-| Telemetry broker | Mosquitto MQTT | — |
-| Ingestion service | Go | 1.22 |
-| Time-series store | InfluxDB 3 | — |
-| Real-time transport | WebSocket (gorilla) | 1.5.3 |
-| Dashboard | React + Vite | 19.0.0 / 6.0.7 |
-| Dashboard icons | Lucide React | 0.468.0 |
-| AI service | Flask + XGBoost | 3.1.0 / 2.1.3 |
-| RUL API | Flask + XGBoost | — |
-| ML pipeline | scikit-learn, pandas, numpy | 1.9.0 / 2.2.3 / 2.2.0 |
-| Simulator client | Paho MQTT | 2.1.0 |
-| Secret management | python-dotenv / godotenv | 1.0.1 / 1.5.1 |
+| Message broker | Eclipse Mosquitto (MQTT) | 2.x |
+| Ingestion service | Go, paho.mqtt.golang, gorilla/websocket | 1.22 / 1.4.3 / 1.5.3 |
+| Time-series store | InfluxDB 3 (Core or Enterprise) | 3.x |
+| Dashboard | React, Vite, lucide-react | 19.0 / 6.0 / 0.468 |
+| AI service and XModel API | Flask, XGBoost | 3.1.0 / 2.1.3 |
+| ML pipeline | scikit-learn, pandas, numpy, joblib | 1.9.0 / 2.2.3 / 2.2.0 / 1.4.2 |
+| Simulator | paho-mqtt | 2.1.0 |
+| Config loading | python-dotenv / godotenv | 1.0.1 / 1.5.1 |
 
-> Compatibility note: the Python ML services should be kept on the same dependency versions. Pickled models, scalers, and metadata are sensitive to dependency drift.
+> Keep the XModel and AI service on the same Python dependency versions. Pickled models and scalers break across scikit-learn/XGBoost version changes.
 
 ---
 
-## Setup & Configuration
+## Detailed Setup
 
 ### Prerequisites
 
-- Python 3.12
-- Go 1.22+
-- Node.js 18+
-- Mosquitto MQTT broker
-- InfluxDB 3
+| Tool | Version | Used by |
+| --- | --- | --- |
+| Python | 3.12 (3.10+ works) | simulator, AI service, XModel |
+| Go | 1.22+ | ingestion service |
+| Node.js | 18+ (20 LTS recommended; Vite 6 needs 18, 20 or 22+) | dashboard |
+| Mosquitto | 2.x | MQTT broker |
+| InfluxDB | 3.x | telemetry storage |
 
-### Environment Variables
+Commands below use macOS/Linux shells. Windows PowerShell equivalents:
 
-Copy `.env.example` to `.env` and populate the required values:
+| macOS / Linux | Windows PowerShell |
+| --- | --- |
+| `source .venv/bin/activate` | `.venv\Scripts\Activate.ps1` |
+| `cp .env.example .env` | `Copy-Item .env.example .env` |
+| `cd path/to/dir` | `cd path\to\dir` |
+
+### 1. Configure
 
 ```bash
 cp .env.example .env
 ```
 
-| Variable | Description |
-| --- | --- |
-| `INFLUXDB3_TOKEN` | InfluxDB authentication token |
-| `INFLUXDB3_URL` | InfluxDB base URL |
-| `MQTT_BROKER` | MQTT broker address |
-| `XMODEL_API_PORT` | XModel API port (default `5001`) |
-| `XMODEL_DEBUG` | Flask debug flag |
+All services read `.env` from the repository root. See [Environment Variables](#environment-variables).
 
-### 1) XModel training and API
+### 2. Start Mosquitto and InfluxDB 3
 
 ```bash
-cd XModel
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install flask xgboost scikit-learn==1.9.0 pandas==2.2.3 numpy==2.2.0 joblib matplotlib python-dotenv
+mosquitto -p 1883
 
-# Train the model and write artefacts to production/
-python ev_rul_pipeline.py
-
-# Start the API
-python app.py
+influxdb3 serve --node-id local --object-store file --data-dir ~/.influxdb3
+influxdb3 create token --admin            # copy the token into INFLUXDB3_TOKEN in .env
+influxdb3 create database telemetry --token <your-token>
 ```
 
-### 2) EV-Pulse ingestion service
+### 3. Ingestion service
 
 ```bash
-cd EV-Pulse/ingestion
+cd ev-pulse-telemetry/ingestion
 go mod download
-go run main.go
+go run .
 ```
 
-### 3) EV-Pulse AI service
+Expected log: `http listening on :8080` and `subscribed to evpulse/telemetry/+ via tcp://localhost:1883`.
+
+### 4. Simulator
 
 ```bash
-cd EV-Pulse/ai-service
-pip install -r requirements.txt
-python main.py
-```
-
-### 4) EV-Pulse simulator
-
-```bash
-cd EV-Pulse/simulator
+cd ev-pulse-telemetry/simulator
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 python main.py --scooters 5 --interval 1.0
 ```
 
-### 5) Dashboard
+`--scooters` sets the fleet size (default `5`); `--interval` sets seconds between readings (default `1.0`).
+
+### 5. Dashboard
 
 ```bash
-cd EV-Pulse/dashboard
+cd ev-pulse-telemetry/dashboard
 npm install
 npm run dev
 ```
+
+Opens on http://localhost:5173. To point it at a different ingestion host, set `VITE_INGESTION_API` (default `http://localhost:8080`).
+
+### 6. XModel: train and serve (optional)
+
+Training needs `EV_Predictive_Maintenance_Dataset.csv` in `XModel/` (not committed).
+
+```bash
+cd XModel
+python -m venv .venv && source .venv/bin/activate
+pip install flask==3.1.0 xgboost==2.1.3 scikit-learn==1.9.0 pandas==2.2.3 numpy==2.2.0 joblib==1.4.2 matplotlib python-dotenv==1.0.1
+
+python ev_rul_pipeline.py      # writes artifacts to XModel/production/
+python app.py                  # serves on :5001
+```
+
+### 7. EV-Pulse AI service (optional)
+
+Requires the `XModel/production/` artifacts from step 6.
+
+```bash
+cd ev-pulse-telemetry/ai-service
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python main.py                 # serves on :8000
+```
+
+---
+
+## Environment Variables
+
+Defaults below come from `.env.example`; values in parentheses are the in-code fallbacks used when the variable is unset.
+
+| Variable | Default | Used by | Description |
+| --- | --- | --- | --- |
+| `MQTT_BROKER` | `tcp://localhost:1883` | ingestion, simulator | MQTT broker URL |
+| `MQTT_TOPIC` | `evpulse/telemetry/+` | ingestion | Subscription topic |
+| `MQTT_PUBLISH_TOPIC_PREFIX` | `evpulse/telemetry` | simulator | Publish prefix; scooter ID is appended |
+| `INFLUXDB3_URL` | `http://localhost:8181` | ingestion | InfluxDB 3 base URL |
+| `INFLUXDB3_TOKEN` | placeholder (`evpulse-dev-token`) | ingestion | InfluxDB auth token. Must be set. |
+| `INFLUXDB3_DATABASE` | `telemetry` | ingestion | Target database |
+| `INGESTION_HTTP_ADDR` | `:8080` | ingestion | HTTP/WebSocket listen address |
+| `TEMP_WARNING_C` | `50` | ingestion | Battery °C for `warning`; `urgent` is this + 8 |
+| `EVPULSE_AI_PORT` | `8000` | AI service | Listen port (falls back to `XMODEL_API_PORT`) |
+| `EVPULSE_AI_DEBUG` | `false` | AI service | Flask debug mode |
+| `XMODEL_API_PORT` | `5001` | XModel API | Listen port |
+| `XMODEL_DEBUG` | `false` | XModel API | Flask debug mode |
+| `VITE_INGESTION_API` | (`http://localhost:8080`) | dashboard | Ingestion base URL; not in `.env.example` |
+
+**Reserved, currently unused:** `AI_SERVICE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `ALERT_FROM`, `ALERT_TO` and `FLASK_SECRET_KEY` are in `.env.example` but no code reads them yet. The ingestion service does not call the AI service, and no email alerts are sent.
+
+---
+
+## Verify It Works
+
+With Mosquitto, InfluxDB, ingestion, simulator and dashboard running:
+
+1. **Health check:**
+
+   ```bash
+   curl http://localhost:8080/health
+   # ok
+   ```
+
+2. **Snapshot API** returns one entry per scooter (five by default):
+
+   ```bash
+   curl http://localhost:8080/api/scooters
+   ```
+
+   ```json
+   [
+     {
+       "scooter_id": "SC-003",
+       "timestamp": "2026-12-04T16:39:06.648795Z",
+       "battery_temp_c": 37.24,
+       "battery_voltage": 53.9,
+       "motor_rpm": 1594.11,
+       "odometer_km": 0.316,
+       "status": "nominal"
+     }
+   ]
+   ```
+
+3. **Dashboard** at http://localhost:5173 shows:
+   - a green **Live** badge (WebSocket connected)
+   - **Active Scooters: 5** with cards `SC-001` to `SC-005`
+   - temperature (red) and voltage (blue) sparklines updating every second
+   - entries in the **Alert Log** once a scooter's battery passes the temp limit (the simulator heats up over a few minutes)
+
+An empty `[]` from `/api/scooters` usually means InfluxDB writes are failing. See [Troubleshooting](#troubleshooting).
 
 ---
 
 ## API Reference
 
-### XModel — `GET /health`
+### Ingestion service (`:8080`)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Returns `ok` |
+| `GET` | `/api/scooters` | Latest reading per scooter (JSON array, schema above) |
+| `WS` | `/ws` | Sends the current snapshot on connect, then one reading per message |
+
+**MQTT input** (published by the simulator to `evpulse/telemetry/<scooter_id>`). The ingestion service adds `status`:
+
+```json
+{
+  "scooter_id": "SC-001",
+  "timestamp": "2026-12-04T16:38:52.573315+00:00",
+  "battery_temp_c": 36.23,
+  "battery_voltage": 51.92,
+  "motor_rpm": 1070.92,
+  "odometer_km": 0.018
+}
+```
+
+**WebSocket message** (`ws://localhost:8080/ws`):
+
+```json
+{
+  "scooter_id": "SC-001",
+  "timestamp": "2026-12-04T16:39:38.120411Z",
+  "battery_temp_c": 53.9,
+  "battery_voltage": 51.6,
+  "motor_rpm": 1742.0,
+  "odometer_km": 1.8,
+  "status": "warning"
+}
+```
+
+### XModel API (`:5001`) and EV-Pulse AI service (`:8000`)
+
+Both expose the same endpoints and request/response format. The AI service's `/health` also returns `model_source` and `model_type`.
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Model version and thresholds |
+| `POST` | `/predict` | RUL from 96+ consecutive 15-minute readings (24 h) |
+| `POST` | `/predict/single` | RUL from one reading, with padded history (testing only) |
+
+**`GET /health`**
 
 ```json
 {
@@ -234,36 +326,40 @@ npm run dev
 }
 ```
 
-### XModel — `POST /predict`
+**`POST /predict`.** `readings` must contain at least 96 rows at 15-minute intervals. `XModel/postman_test_data.json` is a ready-made payload:
 
-Accepts a sliding window of the last 96+ sensor readings for one vehicle and returns an RUL estimate with a maintenance alert.
+```bash
+curl -X POST http://localhost:5001/predict \
+  -H "Content-Type: application/json" \
+  -d @XModel/postman_test_data.json
+```
 
-**Request body:**
+Request (truncated to one of the 96+ readings):
 
 ```json
 {
-  "vehicle_id": "V_0001",
+  "vehicle_id": "V_TEST_001",
   "readings": [
     {
       "Timestamp": "2020-01-03 10:00:00",
-      "Motor_Temperature": 68.5,
-      "Battery_Temperature": 42.1,
-      "Motor_Vibration": 1.12,
-      "SoH": 0.76,
-      "Power_Consumption": 151.3,
-      "Load_Weight": 850,
-      "Motor_Torque": 198.4,
-      "Brake_Pad_Wear": 0.61
+      "Motor_Temperature": 63.0374,
+      "Battery_Temperature": 39.2709,
+      "Motor_Vibration": 0.6854,
+      "SoH": 0.3902,
+      "Power_Consumption": 147.2975,
+      "Load_Weight": 874,
+      "Motor_Torque": 198.8293,
+      "Brake_Pad_Wear": 0.52
     }
   ]
 }
 ```
 
-**Response:**
+Response (values are illustrative; they depend on the trained model):
 
 ```json
 {
-  "vehicle_id": "V_0001",
+  "vehicle_id": "V_TEST_001",
   "rul_predicted_hours": 5.2,
   "rul_conservative_hours": 3.2,
   "failure_probability": 0.9714,
@@ -278,63 +374,80 @@ Accepts a sliding window of the last 96+ sensor readings for one vehicle and ret
 }
 ```
 
-### XModel — `POST /predict/single`
-
-Accepts one sensor reading and pads missing history internally for quick validation. This is not intended for production use.
-
-### EV-Pulse AI Service — `GET /health`
+Error example (fewer than 96 readings, HTTP 400):
 
 ```json
-{
-  "status": "ok",
-  "model_source": "/path/to/XModel/production",
-  "model_version": "1.0.0",
-  "model_type": "XGBoost regressor + XGBoost classifier",
-  "features_expected": 87,
-  "critical_threshold_h": 24.0
-}
+{ "error": "Need at least 96 readings (24h of 15-min data). Got 10." }
 ```
 
-### EV-Pulse AI Service — `POST /predict`
+**`POST /predict/single`.** Send one flat reading. The service builds 24 h of synthetic history around it, so results are approximate:
 
-Predicts RUL and maintenance alerts using the XModel production artefacts. Same request/response format as the XModel `/predict` endpoint.
-
-### EV-Pulse AI Service — `POST /predict/single`
-
-Quick validation endpoint using a single payload and internally padded history.
-
-### EV-Pulse Ingestion Service — `GET /health`
-
-```text
-ok
+```bash
+curl -X POST http://localhost:5001/predict/single \
+  -H "Content-Type: application/json" \
+  -d '{
+    "vehicle_id": "V_TEST_001",
+    "Timestamp": "2020-01-03 10:00:00",
+    "Motor_Temperature": 63.0,
+    "Battery_Temperature": 39.3,
+    "Motor_Vibration": 0.69,
+    "SoH": 0.39,
+    "Power_Consumption": 147.3,
+    "Load_Weight": 874,
+    "Motor_Torque": 198.8,
+    "Brake_Pad_Wear": 0.52
+  }'
 ```
 
-### EV-Pulse Ingestion Service — `GET /api/scooters`
-
-Returns a snapshot of the latest telemetry state for all scooters.
+The response has the same fields as `/predict`, plus:
 
 ```json
-[
-  {
-    "scooter_id": "SC-001",
-    "timestamp": "2024-01-01T00:00:00Z",
-    "battery_temp_c": 45.2,
-    "battery_voltage": 52.1,
-    "motor_rpm": 850.0,
-    "odometer_km": 123.456,
-    "status": "nominal"
-  }
-]
+{ "note": "Single-reading mode — history padded with anchor values. Use /predict for accurate results." }
 ```
-
-### EV-Pulse Ingestion Service — WebSocket `/ws`
-
-Emits a single telemetry reading per message with the same schema as the `/api/scooters` response item.
 
 ---
 
-## Notes
+## XModel Performance
 
-- The project expects a consistent Python dependency baseline across the XModel and AI service workloads.
-- The repository is intended for local development and demonstration rather than managed production deployment.
-- For enterprise or production deployment, adding orchestration (Docker Compose or Kubernetes), CI, and automated tests would be the next step.
+Hold-out results from `ev_rul_pipeline.py`. The pipeline uses group-aware splits so a vehicle's lifecycle never spans train and test. A regressor predicts RUL, and a classifier flags readings within 24 h of failure.
+
+| Metric | Value |
+| --- | --- |
+| RMSE | 0.79 h |
+| MAE | 0.58 h |
+| R² | 0.9980 |
+| ROC-AUC | 0.9997 |
+| Hybrid Precision | 98.57% |
+| Hybrid Recall | 99.08% |
+| Hybrid F1 | 0.9882 |
+
+---
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+| --- | --- |
+| Dashboard shows nothing and `/api/scooters` returns `[]` | Readings are only broadcast after a successful InfluxDB write. Check the ingestion log for `influx write failed`, then verify `INFLUXDB3_URL`, `INFLUXDB3_TOKEN` and that the `telemetry` database exists. |
+| `mqtt connect failed` | Mosquitto is not running or `MQTT_BROKER` is wrong. |
+| Dashboard badge stays offline | Ingestion is not reachable at `VITE_INGESTION_API` (default `http://localhost:8080`). |
+| AI service / XModel fails on startup with `FileNotFoundError` | `XModel/production/` is missing. Run `python ev_rul_pipeline.py` first. |
+| Unpickling errors or odd predictions | Python dependency versions differ from the ones used for training. Reinstall the pinned versions. |
+
+---
+
+## Contributing
+
+Issues and pull requests are welcome.
+
+1. Fork the repo and create a branch: `git checkout -b feature/my-change`.
+2. Keep changes focused, and update this README if behavior or configuration changes.
+3. Before opening a PR, check that `go build ./...` passes in `ev-pulse-telemetry/ingestion` and `npm run build` passes in `ev-pulse-telemetry/dashboard`.
+4. Never commit `.env`, datasets or model artifacts.
+
+This project is set up for local development and demos. Docker Compose, CI and automated tests are good next steps and welcome contributions.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
