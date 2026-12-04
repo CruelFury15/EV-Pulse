@@ -243,7 +243,7 @@ cp .env.example .env
 | `INFLUXDB3_TOKEN` | InfluxDB authentication token | none. Create one with `influxdb3 create token --admin` |
 | `INFLUXDB3_DATABASE` | InfluxDB database name | `telemetry` |
 | `INGESTION_HTTP_ADDR` | Go HTTP listen address | `:8080` |
-| `INGESTION_CORS_ORIGIN` | Allowed HTTP dashboard origin | `http://localhost:5173` |
+| `INGESTION_ALLOWED_ORIGINS` | Comma-separated allowed dashboard origins (required in production; `*` rejected) | `http://localhost:5173,http://127.0.0.1:5173` |
 | `TEMP_WARNING_C` | Battery temperature (°C) for `warning`; `urgent` is this + 8 | `50` |
 | `XMODEL_PREDICT_URL` | XModel endpoint called by Go ingestion | `http://127.0.0.1:5001/predict` |
 | `AI_SERVICE_URL` | AI wrapper URL. Ingestion does not use it (it calls `XMODEL_PREDICT_URL`) | `http://localhost:8000` |
@@ -623,7 +623,7 @@ Strong internal metrics do not establish real-world predictive performance. Trea
 - Use a dedicated InfluxDB token with only the permissions the application needs.
 - For non-local deployments, protect the MQTT broker with authentication and transport security.
 - Put network authentication and TLS in front of the ingestion and Flask APIs before exposing them beyond a trusted network.
-- Set `INGESTION_CORS_ORIGIN` narrowly for HTTP requests.
+- Set `INGESTION_ALLOWED_ORIGINS` narrowly for HTTP requests.
 - Validate WebSocket origins explicitly before exposing `/ws` outside a trusted development environment.
 - Keep Flask debug mode disabled in deployed environments.
 - Replace or harden the development MQTT, database, and API setup before production use.
